@@ -55,8 +55,7 @@ import {
   Send,
   SlidersHorizontal,
   Settings,
-  Inbox,
-  UserPlus
+  Inbox
 } from 'lucide-react';
 
 interface ProductBackendModalProps {
@@ -277,19 +276,6 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
   const [resetErrorMsg, setResetErrorMsg] = useState<string | null>(null);
   const [isResetTokenStep, setIsResetTokenStep] = useState(false);
 
-  // Auth Mode: 'login' | 'register'
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-
-  // Register Form States
-  const [regName, setRegName] = useState('');
-  const [regIdentifier, setRegIdentifier] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regConfirmPassword, setRegConfirmPassword] = useState('');
-  const [showRegPassword, setShowRegPassword] = useState(false);
-  const [isRegistering, setIsRegistering] = useState(false);
-  const [registerSuccessMsg, setRegisterSuccessMsg] = useState<string | null>(null);
-  const [registerErrorMsg, setRegisterErrorMsg] = useState<string | null>(null);
-
   // Sync external currentUser if provided
   useEffect(() => {
     if (currentUser) {
@@ -306,13 +292,6 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
       setLoginError(null);
       setRequireMfa(false);
       setIsResettingPassword(false);
-      setAuthMode('login');
-      setRegisterErrorMsg(null);
-      setRegisterSuccessMsg(null);
-      setRegName('');
-      setRegIdentifier('');
-      setRegPassword('');
-      setRegConfirmPassword('');
 
       // Auto-synchronize any legacy local accounts from browser storage to the central backend database
       const localAdmins = loadAllStoredAdmins();
@@ -332,20 +311,18 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
           setCurrentAdmin(session.admin);
           setIsAuthenticated(true);
           onCurrentUserChange(session.admin);
-        }
-      });
 
-      // Synchronize central admins list across all devices
-      authService.fetchAdmins().then((centralAdmins) => {
-        if (centralAdmins && centralAdmins.length > 0) {
-          setAdmins(centralAdmins);
-        }
-      });
-
-      // Synchronize central audit logs
-      authService.fetchAuditLogs().then((logs) => {
-        if (logs && logs.length > 0) {
-          setAuditLogs(logs);
+          // Synchronize central admins list & audit logs once authenticated
+          authService.fetchAdmins().then((centralAdmins) => {
+            if (centralAdmins && centralAdmins.length > 0) {
+              setAdmins(centralAdmins);
+            }
+          });
+          authService.fetchAuditLogs().then((logs) => {
+            if (logs && logs.length > 0) {
+              setAuditLogs(logs);
+            }
+          });
         }
       });
     }
@@ -576,57 +553,6 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
   const handleLoginSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     executeLogin(loginUser, loginPassword);
-  };
-
-  // Handle Register Form Submit directly to central database
-  const handleRegisterSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setRegisterErrorMsg(null);
-    setRegisterSuccessMsg(null);
-
-    const cleanUser = regIdentifier.trim().toLowerCase();
-    const cleanPass = regPassword.trim();
-    const cleanName = regName.trim();
-
-    if (!cleanUser || !cleanPass) {
-      setRegisterErrorMsg('Veuillez renseigner un identifiant et un mot de passe.');
-      return;
-    }
-
-    if (cleanPass.length < 8) {
-      setRegisterErrorMsg('Le mot de passe doit comporter au moins 8 caractères.');
-      return;
-    }
-
-    if (cleanPass !== regConfirmPassword.trim()) {
-      setRegisterErrorMsg('Les mots de passe ne correspondent pas.');
-      return;
-    }
-
-    setIsRegistering(true);
-    try {
-      const res = await authService.register(cleanUser, cleanPass, cleanName);
-      if (res.success && res.admin) {
-        setRegisterSuccessMsg('Compte créé et synchronisé sur la base de données centrale ! Connexion en cours...');
-        setTimeout(async () => {
-          setCurrentAdmin(res.admin!);
-          setIsAuthenticated(true);
-          onCurrentUserChange(res.admin!);
-          const centralAdmins = await authService.fetchAdmins();
-          if (centralAdmins && centralAdmins.length > 0) {
-            setAdmins(centralAdmins);
-          }
-          showFeedback(`Bienvenue, ${res.admin!.name} ! Votre compte est synchronisé sur PC et Mobile.`);
-          setIsRegistering(false);
-        }, 800);
-      } else {
-        setRegisterErrorMsg(res.error || 'Erreur lors de la création du compte.');
-        setIsRegistering(false);
-      }
-    } catch {
-      setRegisterErrorMsg('Erreur de communication avec le serveur central.');
-      setIsRegistering(false);
-    }
   };
 
   // Handle Logout & End Session
@@ -975,59 +901,6 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
               </div>
             )}
 
-            {/* Error / Success Messages for Registration */}
-            {registerErrorMsg && (
-              <div className="w-full bg-red-50 border border-red-200 text-red-800 p-3.5 rounded-2xl text-xs flex items-center space-x-2 text-left animate-in fade-in">
-                <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
-                <span className="font-semibold leading-relaxed">{registerErrorMsg}</span>
-              </div>
-            )}
-            {registerSuccessMsg && (
-              <div className="w-full bg-emerald-50 border border-emerald-200 text-emerald-900 p-3.5 rounded-2xl text-xs flex items-center space-x-2 text-left animate-in fade-in">
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-                <span className="font-semibold leading-relaxed">{registerSuccessMsg}</span>
-              </div>
-            )}
-
-            {/* Mode Switcher: Se connecter vs Créer un compte */}
-            {!requireMfa && !isResettingPassword && (
-              <div className="grid grid-cols-2 gap-1.5 p-1 bg-gray-100 rounded-2xl w-full max-w-sm mx-auto shadow-inner">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('login');
-                    setLoginError(null);
-                    setRegisterErrorMsg(null);
-                  }}
-                  className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 cursor-pointer ${
-                    authMode === 'login'
-                      ? 'bg-white text-[#3f704d] shadow-xs'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Se connecter</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('register');
-                    setLoginError(null);
-                    setRegisterErrorMsg(null);
-                  }}
-                  className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 cursor-pointer ${
-                    authMode === 'register'
-                      ? 'bg-white text-[#3f704d] shadow-xs'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>Créer un compte</span>
-                </button>
-              </div>
-            )}
-
             {/* 1. MFA CHALLENGE SCREEN */}
             {requireMfa ? (
               <form onSubmit={handleMfaSubmit} className="w-full space-y-4 text-left animate-in fade-in">
@@ -1189,117 +1062,8 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
                   Retour à la connexion
                 </button>
               </div>
-            ) : authMode === 'register' ? (
-              /* 3. CENTRAL USER REGISTRATION FORM (Synchronized PC & Mobile) */
-              <form onSubmit={handleRegisterSubmit} className="w-full space-y-3.5 text-left animate-in fade-in">
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-950">
-                  <span className="font-bold flex items-center space-x-1.5">
-                    <UserPlus className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>Création de compte centralisée</span>
-                  </span>
-                  <p className="text-gray-600 mt-0.5 leading-relaxed">
-                    Votre compte sera enregistré dans la base de données centrale et fonctionnera instantanément sur PC et Mobile.
-                  </p>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Nom complet ou Prénom *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ex: Safayet Sharif ou Prénom Nom"
-                    value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Identifiant ou Adresse E-mail *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    placeholder="Ex: safayetsharif5@gmail.com ou nom d'utilisateur"
-                    value={regIdentifier}
-                    onChange={(e) => setRegIdentifier(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"
-                  />
-                  <p className="text-[10px] text-gray-500 mt-0.5">
-                    Utilisable indifféremment avec ou sans @ et insensible à la casse.
-                  </p>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Mot de passe (min. 8 caractères) *
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showRegPassword ? 'text' : 'password'}
-                      required
-                      minLength={8}
-                      placeholder="Minimum 8 caractères"
-                      value={regPassword}
-                      onChange={(e) => setRegPassword(e.target.value)}
-                      className="w-full pl-3.5 pr-10 py-2.5 text-xs sm:text-sm bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowRegPassword(!showRegPassword)}
-                      className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-700 focus:outline-none cursor-pointer"
-                      title={showRegPassword ? 'Masquer' : 'Afficher'}
-                    >
-                      {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Confirmez le mot de passe *
-                  </label>
-                  <input
-                    type={showRegPassword ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    placeholder="Retapez le mot de passe"
-                    value={regConfirmPassword}
-                    onChange={(e) => setRegConfirmPassword(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"
-                  />
-                </div>
-
-                {/* Submit button */}
-                <div className="pt-2 space-y-2">
-                  <button
-                    type="submit"
-                    disabled={isRegistering}
-                    className="w-full bg-[#3f704d] hover:bg-[#335c3f] active:bg-[#2d4f36] disabled:opacity-60 text-white py-3.5 px-6 rounded-xl text-sm font-extrabold tracking-wide transition flex items-center justify-center space-x-2.5 shadow-md hover:shadow-lg cursor-pointer active:scale-98 border border-emerald-600/30"
-                  >
-                    <UserPlus className="w-4 h-4 text-emerald-200" />
-                    <span>{isRegistering ? 'Création en cours...' : 'Créer mon compte (Synchronisé PC & Mobile)'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('login');
-                      setRegisterErrorMsg(null);
-                    }}
-                    className="w-full text-center text-xs text-[#3f704d] hover:underline py-1.5 cursor-pointer font-medium"
-                  >
-                    Vous avez déjà un compte ? Se connecter
-                  </button>
-                </div>
-              </form>
             ) : (
-              /* 4. STANDARD LOGIN FORM */
+              /* 3. STANDARD LOGIN FORM */
               <form onSubmit={handleLoginSubmit} className="w-full space-y-4 text-left animate-in fade-in">
                 <div>
                   <div className="flex items-center justify-between mb-1">
@@ -1360,47 +1124,6 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
                   >
                     <LogIn className="w-4 h-4 text-emerald-200" />
                     <span>Se connecter / Log in</span>
-                  </button>
-
-                  {/* 1-Click Fast Super Admin Access Buttons */}
-                  <div className="pt-2 pb-1 space-y-1.5 border-t border-gray-100">
-                    <div className="flex items-center space-x-2 my-2">
-                      <div className="flex-1 h-px bg-gray-200"></div>
-                      <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
-                        Accès Rapide Super Admin
-                      </span>
-                      <div className="flex-1 h-px bg-gray-200"></div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => executeLogin('safayetsharif5', 'admin3communes', true)}
-                      className="w-full bg-emerald-900 hover:bg-emerald-950 text-white py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-2 shadow-xs cursor-pointer border border-emerald-800"
-                    >
-                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                      <span>⚡ Connexion Rapide @safayetsharif5 (Super Admin)</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => executeLogin('admin', 'admin3communes', true)}
-                      className="w-full bg-gray-800 hover:bg-gray-900 text-gray-100 py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-2 shadow-xs cursor-pointer border border-gray-700"
-                    >
-                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                      <span>⚡ Connexion Rapide @Direction (3communesinfo)</span>
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('register');
-                      setLoginError(null);
-                      setRegisterErrorMsg(null);
-                    }}
-                    className="w-full text-center text-xs text-[#3f704d] hover:underline py-1.5 cursor-pointer font-medium"
-                  >
-                    Pas encore de compte ? Créer un nouveau compte administrateur
                   </button>
 
                   <button

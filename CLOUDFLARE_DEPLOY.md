@@ -57,7 +57,8 @@ Then in Cloudflare Dashboard → **3-communes-informatique** → **Settings**:
 2. **Bindings** → **+ Add** → **D1 database**:
    * Variable name: `DB`
    * D1 database: select your database (`3communes-db`)
-3. Redeploy (trigger a retry deployment) so the environment variables take effect.
+3. Redeploy (trigger a retry deployment) so the binding and environment variables take effect.
+4. **Verify**: Open `https://your-site.pages.dev/api/health` in your browser — it should show `{"ok":true,"runtime":"cloudflare-pages","hasDb":true,"dbReady":true}` (tables and admin accounts are auto-created on first request if empty).
 
 ---
 

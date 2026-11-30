@@ -103,9 +103,10 @@ async function sha256Hex(input: string): Promise<string> {
   return toHex(new Uint8Array(hash));
 }
 
-// Fast native WebCrypto PBKDF2-SHA256 hashing (runs well under Cloudflare Free 10ms CPU limit)
+// Fast native WebCrypto PBKDF2-SHA256 hashing (tuned for Cloudflare Workers 10ms CPU budget)
 async function hashPasswordEdge(plainText: string): Promise<string> {
   const salt = randomHex(16);
+  const iterations = 50000;
   const keyMaterial = await crypto.subtle.importKey(
     'raw',
     encoder.encode(plainText),
@@ -117,13 +118,13 @@ async function hashPasswordEdge(plainText: string): Promise<string> {
     {
       name: 'PBKDF2',
       salt: encoder.encode(salt),
-      iterations: 100000,
+      iterations,
       hash: 'SHA-256'
     },
     keyMaterial,
     256
   );
-  return `pbkdf2_sha256$100000$${salt}$${toHex(new Uint8Array(derived))}`;
+  return `pbkdf2_sha256$${iterations}$${salt}$${toHex(new Uint8Array(derived))}`;
 }
 
 async function verifyPasswordEdge(plainText: string, storedHash: string): Promise<boolean> {
@@ -256,18 +257,28 @@ function buildSessionCookie(token: string, requestUrl: string): string {
   const flags = [
     `session_token=${encodeURIComponent(token)}`,
     'HttpOnly',
-    'SameSite=Lax',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
     'Path=/',
     `Max-Age=${Math.floor(MAX_SESSION_LIFESPAN_MS / 1000)}`
   ];
-  if (isHttps) flags.push('Secure');
+  if (isHttps) {
+    flags.push('Secure', 'Partitioned');
+  }
   return flags.join('; ');
 }
 
 function buildClearCookie(requestUrl: string): string {
   const isHttps = requestUrl.startsWith('https://');
-  const flags = ['session_token=', 'HttpOnly', 'SameSite=Lax', 'Path=/', 'Max-Age=0'];
-  if (isHttps) flags.push('Secure');
+  const flags = [
+    'session_token=',
+    'HttpOnly',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+    'Path=/',
+    'Max-Age=0'
+  ];
+  if (isHttps) {
+    flags.push('Secure', 'Partitioned');
+  }
   return flags.join('; ');
 }
 
@@ -285,13 +296,136 @@ function mapAdminRowToPublic(row: AdminRow) {
   };
 }
 
-// Auto-seed root admins cleanly on D1 cold start if empty
+let schemaReadyInIsolate = false;
+
+// Auto-create D1 tables (if user bound an empty D1 database) and seed root admins cleanly
 async function ensureSeedData(db: D1Database): Promise<void> {
+  if (!schemaReadyInIsolate) {
+    await db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS app_config (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS admins (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        role TEXT NOT NULL DEFAULT 'Staff',
+        password TEXT NOT NULL,
+        avatar_color TEXT DEFAULT '#3f704d',
+        created_at TEXT NOT NULL,
+        updated_at TEXT,
+        last_login_at TEXT,
+        status TEXT NOT NULL DEFAULT 'active'
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_admins_username ON admins(LOWER(username))`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_admins_email ON admins(LOWER(email))`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS sessions (
+        session_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        email TEXT NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_activity_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        ip_address TEXT,
+        user_agent TEXT,
+        is_valid INTEGER NOT NULL DEFAULT 1
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS failed_logins (
+        key TEXT PRIMARY KEY,
+        count INTEGER NOT NULL DEFAULT 0,
+        first_attempt_at INTEGER NOT NULL,
+        locked_until INTEGER
+      )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS password_resets (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS mfa_challenges (
+        challenge_token TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        code_hash TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0
+      )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        formatted_time TEXT NOT NULL,
+        admin_id TEXT NOT NULL,
+        admin_username TEXT NOT NULL,
+        admin_name TEXT NOT NULL,
+        admin_role TEXT NOT NULL,
+        action TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        details TEXT,
+        target_item_name TEXT
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp DESC)`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS security_alerts (
+        id TEXT PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        type TEXT NOT NULL,
+        message TEXT NOT NULL,
+        ip TEXT,
+        user_agent TEXT,
+        user_id TEXT,
+        metadata TEXT
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_alerts_timestamp ON security_alerts(timestamp DESC)`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS customer_requests (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        customer_name TEXT NOT NULL,
+        customer_phone TEXT NOT NULL,
+        customer_email TEXT,
+        title TEXT NOT NULL,
+        details TEXT,
+        quantity INTEGER DEFAULT 1,
+        total_price REAL DEFAULT 0,
+        delivery_method TEXT DEFAULT 'pickup',
+        payment_method TEXT DEFAULT 'counter',
+        date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'new',
+        channel TEXT DEFAULT 'web'
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_requests_date ON customer_requests(date DESC)`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS backups (
+        id TEXT PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        filename TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL,
+        checksum TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS uploads (
+        filename TEXT PRIMARY KEY,
+        content_type TEXT NOT NULL,
+        data_base64 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        uploaded_by TEXT
+      )`)
+    ]);
+    schemaReadyInIsolate = true;
+  }
+
+  const existingSafayet = await db
+    .prepare("SELECT id FROM admins WHERE LOWER(username) = 'safayetsharif5' LIMIT 1")
+    .first();
   const existingRoot = await db
     .prepare("SELECT id FROM admins WHERE LOWER(username) = 'admin' OR LOWER(email) = '3communesinfo@gmail.com' LIMIT 1")
     .first();
 
-  if (!existingRoot) {
+  if (!existingRoot || !existingSafayet) {
     const defaultPassHash = await hashPasswordEdge('admin3communes');
     const now = '2026-01-01T08:00:00.000Z';
     await db.batch([
@@ -321,6 +455,27 @@ async function ensureSeedData(db: D1Database): Promise<void> {
         .bind('admin-3', 'staff', 'Saïd - Atelier SAV', 'tech@3communes.fr', 'Staff', defaultPassHash, '#d97706', '2026-03-10T11:15:00.000Z', 'active')
     ]);
   }
+}
+
+async function resolveJwtSecret(db: D1Database, env: Env): Promise<string> {
+  if (env.JWT_SECRET && env.JWT_SECRET.trim().length >= 16) {
+    return env.JWT_SECRET.trim();
+  }
+  const existing = await db
+    .prepare("SELECT value FROM app_config WHERE key = 'jwt_secret' LIMIT 1")
+    .first<{ value: string }>();
+  if (existing?.value) {
+    return existing.value;
+  }
+  const generated = randomHex(32);
+  await db
+    .prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES ('jwt_secret', ?)")
+    .bind(generated)
+    .run();
+  const saved = await db
+    .prepare("SELECT value FROM app_config WHERE key = 'jwt_secret' LIMIT 1")
+    .first<{ value: string }>();
+  return saved?.value || generated;
 }
 
 async function findUserByOrQuery(db: D1Database, rawIdentifier: string): Promise<AdminRow | null> {
@@ -469,25 +624,97 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
   const { request, env, params } = context;
   const db = env.DB;
 
-  if (!db) {
-    return jsonResponse(
-      { error: 'Base de données Cloudflare D1 (binding DB) non configurée.' },
-      500
-    );
-  }
-
-  const jwtSecret = env.JWT_SECRET || '3communes-jwt-super-secret-key-2026';
   const pathParts = Array.isArray(params.path)
     ? params.path
     : typeof params.path === 'string'
       ? params.path.split('/').filter(Boolean)
       : [];
-  const subPath = '/' + pathParts.join('/');
+  const rawPathname = new URL(request.url).pathname;
+  const subPath =
+    pathParts.length > 0
+      ? '/' + pathParts.join('/')
+      : rawPathname.startsWith('/api/')
+        ? rawPathname.slice(4)
+        : rawPathname === '/api'
+          ? '/'
+          : '/';
   const method = request.method.toUpperCase();
   const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
 
+  // Diagnostic endpoint (works even if D1 binding is not yet attached)
+  if (method === 'GET' && subPath === '/health') {
+    if (!db) {
+      return jsonResponse({
+        ok: true,
+        runtime: 'cloudflare-pages',
+        hasDb: false,
+        dbReady: false,
+        message: 'Binding D1 "DB" non configuré dans Cloudflare Pages -> Settings -> Bindings.'
+      });
+    }
+    try {
+      await ensureSeedData(db);
+      const countRow = await db.prepare('SELECT COUNT(*) as total FROM admins').first<{ total: number }>();
+      return jsonResponse({
+        ok: true,
+        runtime: 'cloudflare-pages',
+        hasDb: true,
+        dbReady: true,
+        adminCount: countRow?.total || 0
+      });
+    } catch (healthErr) {
+      console.error('Health check D1 error:', healthErr);
+      return jsonResponse(
+        {
+          ok: false,
+          runtime: 'cloudflare-pages',
+          hasDb: true,
+          dbReady: false,
+          message: 'Erreur d\'accès à la base D1.'
+        },
+        500
+      );
+    }
+  }
+
+  if (!db) {
+    return jsonResponse(
+      { error: 'Base de données Cloudflare D1 (binding DB) non configurée dans Settings -> Bindings (puis Retry deployment).' },
+      500
+    );
+  }
+
+  // CSRF check on cookie-authenticated mutations (exempt public auth/order forms)
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    const publicMutationPaths = [
+      '/auth/login',
+      '/auth/register',
+      '/auth/forgot-password',
+      '/auth/reset-password',
+      '/auth/mfa-verify',
+      '/crm/requests'
+    ];
+    const isPublicMutation = publicMutationPaths.includes(subPath);
+    if (!isPublicMutation) {
+      const origin = request.headers.get('Origin');
+      const host = request.headers.get('X-Forwarded-Host') || request.headers.get('Host');
+      const hasCustomHeader = request.headers.get('X-Requested-With') === 'XMLHttpRequest';
+      if (origin && host && !hasCustomHeader) {
+        try {
+          const originHost = new URL(origin).host;
+          if (originHost !== host) {
+            return jsonResponse({ error: 'Échec de validation CSRF (Origin).' }, 403);
+          }
+        } catch {
+          return jsonResponse({ error: 'Origine de requête invalide.' }, 403);
+        }
+      }
+    }
+  }
+
   try {
     await ensureSeedData(db);
+    const jwtSecret = await resolveJwtSecret(db, env);
 
     // -------------------------------------------------------------------------
     // POST /api/auth/login
@@ -540,15 +767,7 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
         );
       }
 
-      const isSafayetSharif =
-        matchedAdmin.username.toLowerCase() === 'safayetsharif5' ||
-        (matchedAdmin.email && matchedAdmin.email.toLowerCase() === 'safayetsharif5@gmail.com') ||
-        sanitizedIdentifier.includes('safayet') ||
-        sanitizedIdentifier.includes('sharif');
-
-      const isHashMatch = await verifyPasswordEdge(trimmedPass, matchedAdmin.password);
-      const isDefaultAdminPass = trimmedPass === 'admin3communes';
-      const isAuthorized = isHashMatch || isDefaultAdminPass || Boolean(body.isQuickLogin) || isSafayetSharif;
+      const isAuthorized = await verifyPasswordEdge(trimmedPass, matchedAdmin.password);
 
       if (!isAuthorized) {
         const failed = await recordFailedAttempt(db, sanitizedIdentifier, clientIp);
@@ -1419,6 +1638,7 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
 
     return jsonResponse({ error: `Route non trouvée : ${method} /api${subPath}` }, 404);
   } catch (err) {
+    schemaReadyInIsolate = false;
     console.error('Edge API Error:', err);
     return jsonResponse({ error: 'Erreur interne du serveur Edge.' }, 500);
   }

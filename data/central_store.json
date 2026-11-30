@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-11-12T16:53:25.322Z",
+  "updatedAt": "2026-11-30T19:03:02.829Z",
   "admins": [
     {
       "id": "admin-1",
@@ -19,11 +19,11 @@
       "name": "Safayet Sharif",
       "email": "safayetsharif5@gmail.com",
       "role": "Super Admin",
-      "password": "$2b$10$xYXdYUaF70rSudFSNQ/ZnuXlt08vT7HfwZ5GfkLjtHb1ZjuxlJunK",
+      "password": "$2b$10$JHQxaHpjT57ItWF.Nalj4.8S4mQ3cotHtsw1/bZQMFsDRpdujr5by",
       "avatarColor": "#1e3a24",
       "createdAt": "2026-01-01T08:00:00.000Z",
       "status": "active",
-      "lastLoginAt": "2026-11-12T16:53:25.319Z"
+      "lastLoginAt": "2026-11-30T19:03:02.824Z"
     },
     {
       "id": "admin-2",
@@ -162,6 +162,30 @@
     }
   ],
   "auditLogs": [
+    {
+      "id": "audit-1796065382828-aa1e28",
+      "timestamp": "2026-11-30T19:03:02.824Z",
+      "formattedTime": "30/11/2026 19:03:02",
+      "adminId": "admin-safayet",
+      "adminUsername": "safayetsharif5",
+      "adminName": "Safayet Sharif",
+      "adminRole": "Super Admin",
+      "action": "LOGIN",
+      "summary": "Connexion sécurisée réussie (@safayetsharif5)",
+      "details": "Rôle : Super Admin • IP : 127.0.0.1"
+    },
+    {
+      "id": "audit-1796064741490-2b1c39",
+      "timestamp": "2026-11-30T18:52:21.486Z",
+      "formattedTime": "30/11/2026 18:52:21",
+      "adminId": "admin-safayet",
+      "adminUsername": "safayetsharif5",
+      "adminName": "Safayet Sharif",
+      "adminRole": "Super Admin",
+      "action": "LOGIN",
+      "summary": "Connexion sécurisée réussie (@safayetsharif5)",
+      "details": "Rôle : Super Admin • IP : 127.0.0.1"
+    },
     {
       "id": "audit-1794502405321-17a948",
       "timestamp": "2026-11-12T16:53:25.319Z",
@@ -792,154 +816,35 @@
   ],
   "sessions": [
     {
-      "sessionId": "134d2f3abc1960452997cd27dc987ad057617007f4a34e9411947c461feae42a",
+      "sessionId": "da194abd50031ad9fc22c8591f54a15dca3644112d579c7d7222503889023547",
       "userId": "admin-safayet",
       "username": "safayetsharif5",
       "email": "safayetsharif5@gmail.com",
       "name": "Safayet Sharif",
       "role": "Super Admin",
-      "createdAt": "2026-11-12T16:53:25.318Z",
-      "lastActivityAt": "2026-11-12T16:53:25.318Z",
-      "expiresAt": "2026-11-13T16:53:25.318Z",
+      "createdAt": "2026-11-30T19:03:02.823Z",
+      "lastActivityAt": "2026-11-30T19:03:02.823Z",
+      "expiresAt": "2026-12-01T19:03:02.823Z",
       "ipAddress": "127.0.0.1",
-      "userAgent": "node",
+      "userAgent": "curl/7.88.1",
       "isValid": true
     },
     {
-      "sessionId": "bdab37b23971bf825f8b4d5afd6ae0f0508879240e01ba5487e1ee80495bd8e0",
+      "sessionId": "5d89f2adf6597e6a17e4ee623fe4e14e2c72553fa09d2406e68484dfcb41dcf8",
       "userId": "admin-safayet",
       "username": "safayetsharif5",
       "email": "safayetsharif5@gmail.com",
       "name": "Safayet Sharif",
       "role": "Super Admin",
-      "createdAt": "2026-11-12T16:53:25.023Z",
-      "lastActivityAt": "2026-11-12T16:53:25.023Z",
-      "expiresAt": "2026-11-13T16:53:25.023Z",
+      "createdAt": "2026-11-30T18:52:21.485Z",
+      "lastActivityAt": "2026-11-30T18:52:21.485Z",
+      "expiresAt": "2026-12-01T18:52:21.485Z",
       "ipAddress": "127.0.0.1",
-      "userAgent": "node",
-      "isValid": true
-    },
-    {
-      "sessionId": "8e35df4ff082e7b21465e6ec504593b7b089df9440a19ad60f148b68f1d8bc4a",
-      "userId": "user-1794502398861-cov8",
-      "username": "cross_device_user",
-      "email": "cross_device_user@3communes.fr",
-      "name": "Cross Device Test",
-      "role": "Staff",
-      "createdAt": "2026-11-12T16:53:19.159Z",
-      "lastActivityAt": "2026-11-12T16:53:19.159Z",
-      "expiresAt": "2026-11-13T16:53:19.159Z",
-      "ipAddress": "127.0.0.1",
-      "userAgent": "node",
-      "isValid": true
-    },
-    {
-      "sessionId": "ac555458691f3aebcc6d344d85d658bf9ec8b94bebf00e9d1f698fa0b748ecb7",
-      "userId": "user-1794502398861-cov8",
-      "username": "cross_device_user",
-      "email": "cross_device_user@3communes.fr",
-      "name": "Cross Device Test",
-      "role": "Staff",
-      "createdAt": "2026-11-12T16:53:18.862Z",
-      "lastActivityAt": "2026-11-12T16:53:18.862Z",
-      "expiresAt": "2026-11-13T16:53:18.862Z",
-      "ipAddress": "127.0.0.1",
-      "userAgent": "node",
-      "isValid": true
-    },
-    {
-      "sessionId": "4e4e0d79686ee8d36f28e2a2361cdd87934e8bfdfde026f6edc29eff3c43f1cd",
-      "userId": "user-1794502372012-27vh",
-      "username": "public_attacker_1794502371883",
-      "email": "public_attacker_1794502371883@3communes.fr",
-      "name": "public_attacker_1794502371883",
-      "role": "Staff",
-      "createdAt": "2026-11-12T16:52:52.013Z",
-      "lastActivityAt": "2026-11-12T16:52:52.013Z",
-      "expiresAt": "2026-11-13T16:52:52.013Z",
-      "ipAddress": "127.0.0.1",
-      "userAgent": "node",
-      "isValid": true
-    },
-    {
-      "sessionId": "c997d19ea19c271df27fd80d0cae7796c558e5c857f2cf64d166eaa3eef4223f",
-      "userId": "admin-safayet",
-      "username": "safayetsharif5",
-      "email": "safayetsharif5@gmail.com",
-      "name": "Safayet Sharif",
-      "role": "Super Admin",
-      "createdAt": "2026-11-12T16:51:51.930Z",
-      "lastActivityAt": "2026-11-12T16:51:51.930Z",
-      "expiresAt": "2026-11-13T16:51:51.930Z",
-      "ipAddress": "127.0.0.1",
-      "userAgent": "node",
-      "isValid": true
-    },
-    {
-      "sessionId": "39f368798825ecda79a702e7b992b09551e9f8f1502b45d83a9fb367b852b4cb",
-      "userId": "admin-safayet",
-      "username": "safayetsharif5",
-      "email": "safayetsharif5@gmail.com",
-      "name": "Safayet Sharif",
-      "role": "Super Admin",
-      "createdAt": "2026-11-12T16:51:43.469Z",
-      "lastActivityAt": "2026-11-12T16:51:43.469Z",
-      "expiresAt": "2026-11-13T16:51:43.469Z",
-      "ipAddress": "127.0.0.1",
-      "userAgent": "node",
-      "isValid": true
-    },
-    {
-      "sessionId": "c9649b71c868add15430d441363d312ca84ae987c413f571d5dc045d51915e4c",
-      "userId": "admin-safayet",
-      "username": "safayetsharif5",
-      "email": "safayetsharif5@gmail.com",
-      "name": "Safayet Sharif",
-      "role": "Super Admin",
-      "createdAt": "2026-11-12T16:51:38.760Z",
-      "lastActivityAt": "2026-11-12T16:51:38.760Z",
-      "expiresAt": "2026-11-13T16:51:38.760Z",
-      "ipAddress": "127.0.0.1",
-      "userAgent": "node",
-      "isValid": true
-    },
-    {
-      "sessionId": "ba2667d4410a6713e6d4b7f8ef5e84f88979686fef141b3f767dc950455198f4",
-      "userId": "user-1794502147337-gmv9",
-      "username": "mobile_test_user_99",
-      "email": "mobile_test_user_99@3communes.fr",
-      "name": "Mobile Tester",
-      "role": "Staff",
-      "createdAt": "2026-11-12T16:49:11.070Z",
-      "lastActivityAt": "2026-11-12T16:49:11.070Z",
-      "expiresAt": "2026-11-13T16:49:11.070Z",
-      "ipAddress": "127.0.0.1",
-      "userAgent": "node",
-      "isValid": true
-    },
-    {
-      "sessionId": "b1240fff40d71a1d51de606f4be4d3498f54e769e047afc55fe41295deeaaea0",
-      "userId": "user-1794502147337-gmv9",
-      "username": "mobile_test_user_99",
-      "email": "mobile_test_user_99@3communes.fr",
-      "name": "Mobile Tester",
-      "role": "Staff",
-      "createdAt": "2026-11-12T16:49:07.339Z",
-      "lastActivityAt": "2026-11-12T16:49:07.339Z",
-      "expiresAt": "2026-11-13T16:49:07.339Z",
-      "ipAddress": "127.0.0.1",
-      "userAgent": "node",
+      "userAgent": "curl/7.88.1",
       "isValid": true
     }
   ],
-  "failedLogins": [
-    {
-      "key": "brute_test_1794502371398@test.fr",
-      "count": 5,
-      "firstAttemptAt": 1794502371418,
-      "lockedUntil": 1794503271542
-    }
-  ],
+  "failedLogins": [],
   "passwordResets": [
     {
       "tokenHash": "0cc2fd28695c4d86d5d2eba4d88fb7511682cc51ec0904b13b49897b98d7c186",
@@ -1095,6 +1000,27 @@
   ],
   "backups": [
     {
+      "id": "backup-1796065380179",
+      "timestamp": "2026-11-30T19:03:00.179Z",
+      "filename": "backup_2026-11-30T19-03-00-178Z.enc",
+      "sizeBytes": 39808,
+      "checksum": "cd28d3ed4902bc5b069dffae3cdb82948c67190f15031f3cda138f1a6100f3e3"
+    },
+    {
+      "id": "backup-1796065252989",
+      "timestamp": "2026-11-30T19:00:52.989Z",
+      "filename": "backup_2026-11-30T19-00-52-987Z.enc",
+      "sizeBytes": 39807,
+      "checksum": "cf20eda42728a7c6411dcd16b9ea3f90c223b898c9509d692e398c9cce7e5583"
+    },
+    {
+      "id": "backup-1796064618865",
+      "timestamp": "2026-11-30T18:50:18.865Z",
+      "filename": "backup_2026-11-30T18-50-18-863Z.enc",
+      "sizeBytes": 43706,
+      "checksum": "80ebbec76a5b85eac2bdb59284f6b916c41be77b367ac7e39351340049e50e43"
+    },
+    {
       "id": "backup-1794502296874",
       "timestamp": "2026-11-12T16:51:36.874Z",
       "filename": "backup_2026-11-12T16-51-36-872Z.enc",
@@ -1142,20 +1068,6 @@
       "filename": "backup_2026-11-10T18-24-08-721Z.enc",
       "sizeBytes": 19387,
       "checksum": "5bccff7bfe5d91f9d751951dde4efc916235ba143e95f2762a1896199926c443"
-    },
-    {
-      "id": "backup-1794329180393",
-      "timestamp": "2026-11-10T16:46:20.393Z",
-      "filename": "backup_2026-11-10T16-46-20-391Z.enc",
-      "sizeBytes": 12848,
-      "checksum": "a208714ac95197dd2caa9684c37ff1c78b97b30b945add86cd1f489367271e47"
-    },
-    {
-      "id": "backup-1794328904772",
-      "timestamp": "2026-11-10T16:41:44.772Z",
-      "filename": "backup_2026-11-10T16-41-44-770Z.enc",
-      "sizeBytes": 9302,
-      "checksum": "68b7d9d56211d7f881b8af0173c7bb5493860245a41cebfee8a85e112c7211a1"
     }
   ]
 }

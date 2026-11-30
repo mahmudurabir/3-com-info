@@ -6,6 +6,32 @@ try {
   localStorage.removeItem('3communes_active_admin_session');
 } catch {}
 
+// In-memory-only fallback token for environments where cross-origin cookies are restricted (never written to localStorage/sessionStorage)
+let inMemorySessionToken: string | null = null;
+
+function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+    ...extra
+  };
+  if (inMemorySessionToken) {
+    headers['Authorization'] = `Bearer ${inMemorySessionToken}`;
+  }
+  return headers;
+}
+
+async function safeParseJson<T = Record<string, unknown>>(response: Response): Promise<{ okJson: boolean; data: T | null; rawText: string }> {
+  const rawText = await response.text();
+  if (!rawText) {
+    return { okJson: false, data: null, rawText: '' };
+  }
+  try {
+    return { okJson: true, data: JSON.parse(rawText) as T, rawText };
+  } catch {
+    return { okJson: false, data: null, rawText };
+  }
+}
+
 export interface LoginResponse {
   success: boolean;
   token?: string;
@@ -36,12 +62,14 @@ export interface BackupItem {
 }
 
 export const authService = {
-  // Clear local session state (cookies are handled server-side via HttpOnly)
+  // Clear session state (cookies are cleared server-side via HttpOnly + memory token reset)
   async clearSession(): Promise<void> {
+    inMemorySessionToken = null;
     try {
       await fetch('/api/auth/logout', {
         method: 'POST',
-        credentials: 'include'
+        credentials: 'include',
+        headers: authHeaders()
       });
     } catch {}
   },
@@ -52,9 +80,7 @@ export const authService = {
       const response = await fetch('/api/auth/register', {
         method: 'POST',
         credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           identifier: identifier.trim(),
           password: password.trim(),
@@ -62,13 +88,24 @@ export const authService = {
         })
       });
 
-      const data = await response.json();
+      const parsed = await safeParseJson<{ success?: boolean; token?: string; admin?: AdminAccount; role?: string; error?: string }>(response);
+      if (!parsed.okJson || !parsed.data) {
+        return {
+          success: false,
+          error: `Le serveur API (/api/auth/register) a répondu HTTP ${response.status} sans JSON valide. Vérifiez le déploiement Cloudflare Pages et le binding D1 "DB".`
+        };
+      }
 
+      const data = parsed.data;
       if (!response.ok) {
         return {
           success: false,
           error: data.error || 'Erreur lors de la création du compte.'
         };
+      }
+
+      if (data.token) {
+        inMemorySessionToken = data.token;
       }
 
       return {
@@ -111,15 +148,13 @@ export const authService = {
     }
   },
 
-  // Perform central login request to backend with HttpOnly cookie support
+  // Perform central login request to backend with HttpOnly cookie + memory Bearer fallback
   async login(identifier: string, password?: string, isQuickLogin = false, mfaCode?: string, mfaChallengeToken?: string): Promise<LoginResponse> {
     try {
       const response = await fetch('/api/auth/login', {
         method: 'POST',
         credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           identifier,
           password: password || '',
@@ -129,7 +164,26 @@ export const authService = {
         })
       });
 
-      const data = await response.json();
+      const parsed = await safeParseJson<{
+        success?: boolean;
+        token?: string;
+        admin?: AdminAccount;
+        role?: string;
+        requireMfa?: boolean;
+        mfaChallengeToken?: string;
+        debugCode?: string;
+        message?: string;
+        error?: string;
+      }>(response);
+
+      if (!parsed.okJson || !parsed.data) {
+        return {
+          success: false,
+          error: `Le serveur API (/api/auth/login) a répondu HTTP ${response.status} sans JSON valide. Vérifiez que le site est bien déployé en Cloudflare Pages (pas Workers) avec le binding D1 "DB".`
+        };
+      }
+
+      const data = parsed.data;
 
       if (!response.ok || !data.success) {
         if (data.requireMfa) {
@@ -143,8 +197,12 @@ export const authService = {
         }
         return {
           success: false,
-          error: data.error || 'Identifiant ou mot de passe incorrect.'
+          error: data.error || `Identifiant ou mot de passe incorrect (HTTP ${response.status}).`
         };
+      }
+
+      if (data.token) {
+        inMemorySessionToken = data.token;
       }
 
       return {
@@ -167,18 +225,25 @@ export const authService = {
       const response = await fetch('/api/auth/mfa-verify', {
         method: 'POST',
         credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ challengeToken, code })
       });
 
-      const data = await response.json();
+      const parsed = await safeParseJson<{ success?: boolean; token?: string; admin?: AdminAccount; role?: string; error?: string }>(response);
+      if (!parsed.okJson || !parsed.data) {
+        return { success: false, error: `Réponse invalide du serveur MFA (HTTP ${response.status}).` };
+      }
+
+      const data = parsed.data;
       if (!response.ok || !data.success) {
         return {
           success: false,
           error: data.error || 'Code MFA invalide.'
         };
+      }
+
+      if (data.token) {
+        inMemorySessionToken = data.token;
       }
 
       return {
@@ -200,13 +265,17 @@ export const authService = {
       const response = await fetch('/api/auth/forgot-password', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ identifier })
       });
-      const data = await response.json();
+      const parsed = await safeParseJson<{ success?: boolean; message?: string; resetToken?: string; error?: string }>(response);
+      if (!parsed.okJson || !parsed.data) {
+        return { success: false, message: `Réponse invalide du serveur (HTTP ${response.status}).` };
+      }
+      const data = parsed.data;
       return {
-        success: data.success ?? true,
-        message: data.message || 'Demande prise en compte.',
+        success: data.success ?? response.ok,
+        message: data.message || data.error || 'Demande prise en compte.',
         resetToken: data.resetToken
       };
     } catch {
@@ -220,10 +289,14 @@ export const authService = {
       const response = await fetch('/api/auth/reset-password', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ token, newPassword })
       });
-      const data = await response.json();
+      const parsed = await safeParseJson<{ error?: string; message?: string }>(response);
+      if (!parsed.okJson || !parsed.data) {
+        return { success: false, error: `Réponse invalide du serveur (HTTP ${response.status}).` };
+      }
+      const data = parsed.data;
       if (!response.ok) {
         return { success: false, error: data.error || 'Échec de la réinitialisation.' };
       }
@@ -233,20 +306,24 @@ export const authService = {
     }
   },
 
-  // Verify central session token via HttpOnly cookie (fixes login persistence across reloads)
+  // Verify central session token via HttpOnly cookie or in-memory Bearer token
   async verifySession(): Promise<{ valid: boolean; admin?: AdminAccount }> {
     try {
       const response = await fetch('/api/auth/verify', {
         method: 'GET',
-        credentials: 'include'
+        credentials: 'include',
+        headers: authHeaders()
       });
 
       if (!response.ok) {
         return { valid: false };
       }
 
-      const data = await response.json();
-      return { valid: data.valid, admin: data.admin };
+      const parsed = await safeParseJson<{ valid?: boolean; admin?: AdminAccount }>(response);
+      if (!parsed.okJson || !parsed.data) {
+        return { valid: false };
+      }
+      return { valid: Boolean(parsed.data.valid), admin: parsed.data.admin };
     } catch {
       return { valid: false };
     }
@@ -256,7 +333,8 @@ export const authService = {
   async fetchAdmins(): Promise<AdminAccount[]> {
     try {
       const response = await fetch('/api/auth/admins', {
-        credentials: 'include'
+        credentials: 'include',
+        headers: authHeaders()
       });
       if (response.ok) {
         const data = await response.json();
@@ -276,9 +354,7 @@ export const authService = {
       const response = await fetch('/api/auth/admins', {
         method: 'POST',
         credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(account)
       });
 
@@ -299,9 +375,7 @@ export const authService = {
       const response = await fetch(`/api/auth/admins/${id}`, {
         method: 'PUT',
         credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(updates)
       });
 
@@ -321,7 +395,8 @@ export const authService = {
     try {
       const response = await fetch(`/api/auth/admins/${id}`, {
         method: 'DELETE',
-        credentials: 'include'
+        credentials: 'include',
+        headers: authHeaders()
       });
 
       const data = await response.json();
@@ -339,7 +414,8 @@ export const authService = {
   async fetchAuditLogs(): Promise<AuditLogEntry[]> {
     try {
       const response = await fetch('/api/auth/audit-logs', {
-        credentials: 'include'
+        credentials: 'include',
+        headers: authHeaders()
       });
       if (response.ok) {
         const data = await response.json();
@@ -359,7 +435,7 @@ export const authService = {
       await fetch('/api/auth/audit-logs', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(entry)
       });
     } catch {}
@@ -369,7 +445,8 @@ export const authService = {
   async fetchSecurityAlerts(): Promise<SecurityAlertItem[]> {
     try {
       const response = await fetch('/api/admin/security-alerts', {
-        credentials: 'include'
+        credentials: 'include',
+        headers: authHeaders()
       });
       if (response.ok) {
         const data = await response.json();
@@ -382,7 +459,10 @@ export const authService = {
   // Backups management
   async fetchBackups(): Promise<BackupItem[]> {
     try {
-      const response = await fetch('/api/admin/backups', { credentials: 'include' });
+      const response = await fetch('/api/admin/backups', {
+        credentials: 'include',
+        headers: authHeaders()
+      });
       if (response.ok) {
         const data = await response.json();
         return data.backups || [];
@@ -395,7 +475,8 @@ export const authService = {
     try {
       const response = await fetch('/api/admin/backup-now', {
         method: 'POST',
-        credentials: 'include'
+        credentials: 'include',
+        headers: authHeaders()
       });
       const data = await response.json();
       if (!response.ok) return { success: false, error: data.error };
@@ -410,7 +491,7 @@ export const authService = {
       const response = await fetch('/api/admin/restore-backup', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ filename })
       });
       const data = await response.json();
@@ -424,7 +505,10 @@ export const authService = {
   // CRM Requests
   async fetchCrmRequests(): Promise<CustomerRequest[]> {
     try {
-      const response = await fetch('/api/crm/requests', { credentials: 'include' });
+      const response = await fetch('/api/crm/requests', {
+        credentials: 'include',
+        headers: authHeaders()
+      });
       if (response.ok) {
         const data = await response.json();
         return data.requests || [];
@@ -438,7 +522,7 @@ export const authService = {
       const response = await fetch(`/api/crm/requests/${id}`, {
         method: 'PATCH',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ status })
       });
       return response.ok;
@@ -451,7 +535,8 @@ export const authService = {
     try {
       const response = await fetch(`/api/crm/requests/${id}`, {
         method: 'DELETE',
-        credentials: 'include'
+        credentials: 'include',
+        headers: authHeaders()
       });
       return response.ok;
     } catch {
@@ -464,7 +549,7 @@ export const authService = {
       const response = await fetch('/api/crm/requests', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(req)
       });
       const data = await response.json();

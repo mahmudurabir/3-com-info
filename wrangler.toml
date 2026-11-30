@@ -6,7 +6,7 @@ pages_build_output_dir = "dist"
 # Bind "DB" -> your D1 database in Cloudflare Dashboard:
 #   Pages Project -> Settings -> Bindings -> Add -> D1 database (Variable name: DB)
 # Or uncomment below and replace with your real database_name and database_id:
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "3-com-info"
-# database_id = "bc2f25a4-8117-40d4-8828-def1507d721f"
+[[d1_databases]]
+binding = "DB"
+database_name = "3-com-info"
+database_id = "bc2f25a4-8117-40d4-8828-def1507d721f"

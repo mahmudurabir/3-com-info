@@ -37,16 +37,27 @@ npx wrangler d1 execute 3communes-db --remote --file=./cloudflare/schema.sql
 
 ---
 
-## Step 3: Set Environment Variables & Deploy
-1. In Cloudflare Dashboard → **Workers & Pages** → **3-communes-informatique** → **Settings** → **Environment variables**:
+## Step 3: Deploy as Cloudflare **Pages** (Important!)
+> ⚠️ **Important:** In Cloudflare Dashboard, do **NOT** click "Import a repository" under **Workers** (which runs `npx wrangler deploy` and fails with `"Failed: error occurred while running deploy command"`).
+> Instead, go to **Compute (Workers & Pages)** → **Create** → scroll down to **"Looking to deploy Pages? Get started"** → **Import an existing Git repository**:
+> * **Framework preset**: `Vite`
+> * **Build command**: `npm run build`
+> * **Build output directory**: `dist`
+
+Or deploy directly from your computer's terminal:
+```bash
+npm run build
+npx wrangler pages deploy dist
+```
+
+Then in Cloudflare Dashboard → **3-communes-informatique** → **Settings**:
+1. **Variables and Secrets** → add:
    * `JWT_SECRET`: a strong random string (used to sign session cookies)
    * `VITE_GOOGLE_MAPS_API_KEY`: your Google Cloud Maps API key (restrict HTTP referrers to `https://yourdomain.com/*` and `https://*.pages.dev/*` in Google Cloud Console)
-2. Build & deploy directly from CLI (or connect your GitHub repo with build command `npm run build` and output directory `dist`):
-   ```bash
-   npm run build
-   npx wrangler pages deploy dist
-   ```
-3. In Cloudflare Dashboard → **Workers & Pages** → **3-communes-informatique** → **Settings** → **Functions** → **D1 database bindings**, confirm Variable name `DB` is bound to `3communes-db`.
+2. **Bindings** → **+ Add** → **D1 database**:
+   * Variable name: `DB`
+   * D1 database: select your database (`3communes-db`)
+3. Redeploy (trigger a retry deployment) so the environment variables take effect.
 
 ---
 

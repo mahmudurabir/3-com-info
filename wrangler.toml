@@ -8,5 +8,5 @@ pages_build_output_dir = "dist"
 # Or uncomment below and replace with your real database_name and database_id:
 # [[d1_databases]]
 # binding = "DB"
-# database_name = "3communes-db"
-# database_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+# database_name = "3-com-info"
+# database_id = "bc2f25a4-8117-40d4-8828-def1507d721f"

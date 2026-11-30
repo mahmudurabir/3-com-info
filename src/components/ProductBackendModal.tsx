@@ -987,7 +987,7 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
                       <input
                         type="text"
                         required
-                        placeholder="3communesinfo@gmail.com ou identifiant"
+                        placeholder="Identifiant ou adresse e-mail"
                         value={resetIdentifier}
                         onChange={(e) => setResetIdentifier(e.target.value)}
                         className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"
@@ -1076,7 +1076,7 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
                     required
                     autoCapitalize="none"
                     autoCorrect="off"
-                    placeholder="3communesinfo@gmail.com ou identifiant"
+                    placeholder="Identifiant ou adresse e-mail"
                     value={loginUser}
                     onChange={(e) => setLoginUser(e.target.value)}
                     className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"

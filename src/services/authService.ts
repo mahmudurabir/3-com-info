@@ -544,7 +544,7 @@ export const authService = {
     }
   },
 
-  async submitCustomerRequest(req: Partial<CustomerRequest>): Promise<{ success: boolean; request?: CustomerRequest }> {
+  async submitCustomerRequest(req: Partial<CustomerRequest>): Promise<{ success: boolean; request?: CustomerRequest; emailTarget?: string }> {
     try {
       const response = await fetch('/api/crm/requests', {
         method: 'POST',
@@ -552,9 +552,9 @@ export const authService = {
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(req)
       });
-      const data = await response.json();
-      if (response.ok && data.success) {
-        return { success: true, request: data.request };
+      const parsed = await safeParseJson<{ success?: boolean; request?: CustomerRequest; emailTarget?: string }>(response);
+      if (response.ok && parsed.okJson && parsed.data?.success) {
+        return { success: true, request: parsed.data.request, emailTarget: parsed.data.emailTarget };
       }
     } catch {}
     return { success: false };

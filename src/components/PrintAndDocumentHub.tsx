@@ -18,14 +18,27 @@ interface PrintAndDocumentHubProps {
 export const PrintAndDocumentHub: React.FC<PrintAndDocumentHubProps> = ({ pricing }) => {
   const currentPricing = pricing || INITIAL_PRINT_PRICING;
 
-  const [pagesCount, setPagesCount] = useState<number>(10);
-  const [copiesCount, setCopiesCount] = useState<number>(1);
+  const [pagesInput, setPagesInput] = useState<string>('10');
+  const [copiesInput, setCopiesInput] = useState<string>('1');
   const [colorMode, setColorMode] = useState<'bw' | 'color'>('bw');
   const [paperFormat, setPaperFormat] = useState<'A4' | 'A3'>('A4');
-  const [laminationCount, setLaminationCount] = useState<number>(0);
-  const [scanCount, setScanCount] = useState<number>(0);
-  const [faxPages, setFaxPages] = useState<number>(0);
+  const [laminationInput, setLaminationInput] = useState<string>('0');
+  const [scanInput, setScanInput] = useState<string>('0');
+  const [faxInput, setFaxInput] = useState<string>('0');
   const [orderCode, setOrderCode] = useState<string | null>(null);
+
+  const parseNonNegativeInt = (raw: string) => {
+    const n = parseInt(raw, 10);
+    return Number.isNaN(n) || n < 0 ? 0 : n;
+  };
+
+  const sanitizeDigits = (raw: string) => raw.replace(/[^0-9]/g, '');
+
+  const pagesCount = parseNonNegativeInt(pagesInput);
+  const copiesCount = parseNonNegativeInt(copiesInput);
+  const laminationCount = parseNonNegativeInt(laminationInput);
+  const scanCount = parseNonNegativeInt(scanInput);
+  const faxPages = parseNonNegativeInt(faxInput);
 
   // Pricing in Euro (€) dynamic from Admin configuration
   const unitPrintPrice = colorMode === 'color' 
@@ -84,10 +97,11 @@ export const PrintAndDocumentHub: React.FC<PrintAndDocumentHubProps> = ({ pricin
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">Nombre de pages</label>
                   <input
-                    type="number"
-                    min="1"
-                    value={pagesCount}
-                    onChange={(e) => setPagesCount(Math.max(1, Number(e.target.value)))}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0"
+                    value={pagesInput}
+                    onChange={(e) => setPagesInput(sanitizeDigits(e.target.value))}
                     className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-emerald-700 focus:outline-none font-bold"
                   />
                 </div>
@@ -95,10 +109,11 @@ export const PrintAndDocumentHub: React.FC<PrintAndDocumentHubProps> = ({ pricin
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">Nombre d'exemplaires</label>
                   <input
-                    type="number"
-                    min="1"
-                    value={copiesCount}
-                    onChange={(e) => setCopiesCount(Math.max(1, Number(e.target.value)))}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0"
+                    value={copiesInput}
+                    onChange={(e) => setCopiesInput(sanitizeDigits(e.target.value))}
                     className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-emerald-700 focus:outline-none font-bold"
                   />
                 </div>
@@ -174,10 +189,11 @@ export const PrintAndDocumentHub: React.FC<PrintAndDocumentHubProps> = ({ pricin
                 <div className="flex items-center space-x-2 pt-1">
                   <label className="text-xs text-gray-700 font-medium">Quantité :</label>
                   <input
-                    type="number"
-                    min="0"
-                    value={laminationCount}
-                    onChange={(e) => setLaminationCount(Math.max(0, Number(e.target.value)))}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0"
+                    value={laminationInput}
+                    onChange={(e) => setLaminationInput(sanitizeDigits(e.target.value))}
                     className="w-16 px-2 py-1 bg-white border border-gray-300 rounded-lg text-xs font-bold"
                   />
                 </div>
@@ -193,10 +209,11 @@ export const PrintAndDocumentHub: React.FC<PrintAndDocumentHubProps> = ({ pricin
                 <div className="flex items-center space-x-2 pt-1">
                   <label className="text-xs text-gray-700 font-medium">Pages :</label>
                   <input
-                    type="number"
-                    min="0"
-                    value={scanCount}
-                    onChange={(e) => setScanCount(Math.max(0, Number(e.target.value)))}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0"
+                    value={scanInput}
+                    onChange={(e) => setScanInput(sanitizeDigits(e.target.value))}
                     className="w-16 px-2 py-1 bg-white border border-gray-300 rounded-lg text-xs font-bold"
                   />
                 </div>
@@ -212,10 +229,11 @@ export const PrintAndDocumentHub: React.FC<PrintAndDocumentHubProps> = ({ pricin
                 <div className="flex items-center space-x-2 pt-1">
                   <label className="text-xs text-gray-700 font-medium">Pages :</label>
                   <input
-                    type="number"
-                    min="0"
-                    value={faxPages}
-                    onChange={(e) => setFaxPages(Math.max(0, Number(e.target.value)))}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0"
+                    value={faxInput}
+                    onChange={(e) => setFaxInput(sanitizeDigits(e.target.value))}
                     className="w-16 px-2 py-1 bg-white border border-gray-300 rounded-lg text-xs font-bold"
                   />
                 </div>

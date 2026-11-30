@@ -12,7 +12,10 @@ import {
   CheckCircle2, 
   Clock, 
   ExternalLink,
-  Filter
+  Filter,
+  MapPin,
+  Bell,
+  BellRing
 } from 'lucide-react';
 import { WhatsAppIcon } from '../WhatsAppIcon';
 
@@ -32,6 +35,36 @@ export const AdminRequestsView: React.FC<AdminRequestsViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'new' | 'contacted' | 'completed'>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'order' | 'product_request' | 'repair_booking'>('all');
+  const [notifPermission, setNotifPermission] = useState<string>(() => {
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      return Notification.permission;
+    }
+    return 'unsupported';
+  });
+
+  const handleEnableNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    try {
+      const result = await Notification.requestPermission();
+      setNotifPermission(result);
+    } catch {
+      // Ignore permission rejection
+    }
+  };
+
+  const formatRequestDate = (raw: string) => {
+    if (!raw) return '';
+    if (raw.includes('T') && !Number.isNaN(Date.parse(raw))) {
+      return new Date(raw).toLocaleString('fr-FR', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    }
+    return raw;
+  };
 
   const filteredRequests = requests.filter((r) => {
     const matchesSearch = 
@@ -39,6 +72,7 @@ export const AdminRequestsView: React.FC<AdminRequestsViewProps> = ({
       r.customerPhone.toLowerCase().includes(searchTerm.toLowerCase()) ||
       r.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
       r.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (r.customerLocation && r.customerLocation.toLowerCase().includes(searchTerm.toLowerCase())) ||
       (r.customerEmail && r.customerEmail.toLowerCase().includes(searchTerm.toLowerCase()));
 
     const matchesStatus = statusFilter === 'all' || r.status === statusFilter;
@@ -131,8 +165,38 @@ export const AdminRequestsView: React.FC<AdminRequestsViewProps> = ({
             Commandes, Demandes & Réservations Clients
           </h2>
           <p className="text-xs text-gray-600 max-w-xl mt-1 leading-relaxed">
-            Chaque fois qu'un client passe une commande, demande un produit spécifique ou réserve une réparation, la demande arrive ici en temps réel ainsi que sur votre WhatsApp officiel (+33 7 58 46 47 62).
+            Chaque commande et demande client est synchronisée dans la base de données CRM en temps réel, envoyée par e-mail à <strong className="text-emerald-900">3communesinfo@gmail.com</strong> et notifiée instantanément dans ce panneau.
           </p>
+          <div className="flex flex-wrap items-center gap-2 mt-2.5">
+            <span className="inline-flex items-center space-x-1.5 bg-white border border-emerald-200 text-emerald-900 px-2.5 py-1 rounded-lg text-[11px] font-semibold">
+              <Mail className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Alertes e-mail actives : 3communesinfo@gmail.com</span>
+            </span>
+            {notifPermission !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={handleEnableNotifications}
+                disabled={notifPermission === 'granted'}
+                className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                  notifPermission === 'granted'
+                    ? 'bg-emerald-700 text-white border-emerald-700 cursor-default'
+                    : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                }`}
+              >
+                {notifPermission === 'granted' ? (
+                  <>
+                    <BellRing className="w-3.5 h-3.5" />
+                    <span>Notifications navigateur activées</span>
+                  </>
+                ) : (
+                  <>
+                    <Bell className="w-3.5 h-3.5" />
+                    <span>Activer les alertes bureau</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Quick KPI stats */}
@@ -255,7 +319,7 @@ export const AdminRequestsView: React.FC<AdminRequestsViewProps> = ({
                     {getTypeBadge(req.type)}
                     <span className="text-[11px] text-gray-400 flex items-center space-x-1">
                       <Clock className="w-3 h-3 text-gray-400" />
-                      <span>{req.date}</span>
+                      <span>{formatRequestDate(req.date)}</span>
                     </span>
                   </div>
 
@@ -292,6 +356,20 @@ export const AdminRequestsView: React.FC<AdminRequestsViewProps> = ({
                       <p className="text-xs text-gray-500 flex items-center space-x-1 truncate">
                         <Mail className="w-3 h-3 text-gray-400 shrink-0" />
                         <span className="truncate">{req.customerEmail}</span>
+                      </p>
+                    )}
+                    {req.customerLocation && (
+                      <p className="text-xs text-emerald-900 flex items-start space-x-1 pt-0.5">
+                        <MapPin className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                        <a
+                          href={`https://maps.google.com/?q=${encodeURIComponent(req.customerLocation)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-medium hover:underline break-words"
+                          title="Ouvrir la localisation sur Google Maps"
+                        >
+                          {req.customerLocation}
+                        </a>
                       </p>
                     )}
                   </div>

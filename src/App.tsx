@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
+import { Bell, MapPin, Mail, X } from 'lucide-react';
 import { 
   Product, 
   ActiveTab, 
@@ -50,6 +51,32 @@ const MONEY_STORAGE_KEY = '3communes_money_partners_v1';
 const SLIDER_STORAGE_KEY = '3communes_slider_items_v2';
 const STORE_STORAGE_KEY = '3communes_store_settings_v1';
 const REQUESTS_STORAGE_KEY = '3communes_customer_requests_v1';
+
+function playOrderChime() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    [660, 880].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.08, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.25);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.26);
+    });
+  } catch {
+    // Ignore Web Audio restriction errors
+  }
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
@@ -203,6 +230,79 @@ export default function App() {
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
   const [requestModalQuery, setRequestModalQuery] = useState('');
   const [requestModalCategory, setRequestModalCategory] = useState('');
+  const [incomingNotification, setIncomingNotification] = useState<CustomerRequest | null>(null);
+
+  const knownRequestIdsRef = useRef<Set<string>>(new Set(customerRequests.map((r) => r.id)));
+  const hasSyncedServerRef = useRef<boolean>(false);
+
+  const triggerIncomingNotification = useCallback((req: CustomerRequest) => {
+    setIncomingNotification(req);
+    playOrderChime();
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification('Nouvelle demande client — 3 Communes', {
+          body: `${req.customerName} • ${req.title}${req.customerLocation ? ` (${req.customerLocation})` : ''}`
+        });
+      } catch {
+        // Ignore browser notification failure
+      }
+    }
+  }, []);
+
+  // Auto-hide notification toast after 12 seconds
+  useEffect(() => {
+    if (!incomingNotification) return;
+    const timer = setTimeout(() => setIncomingNotification(null), 12000);
+    return () => clearTimeout(timer);
+  }, [incomingNotification]);
+
+  // Synchronize CRM requests from central database when authenticated
+  const syncCentralCrm = useCallback(
+    async (notifyOnNew: boolean) => {
+      if (!currentAdminUser) return;
+      const serverReqs = await authService.fetchCrmRequests();
+      if (!Array.isArray(serverReqs) || serverReqs.length === 0) {
+        hasSyncedServerRef.current = true;
+        return;
+      }
+
+      if (notifyOnNew && hasSyncedServerRef.current) {
+        const newestUnseen = serverReqs.find(
+          (r) => !knownRequestIdsRef.current.has(r.id) && r.status === 'new'
+        );
+        if (newestUnseen) {
+          triggerIncomingNotification(newestUnseen);
+        }
+      }
+
+      serverReqs.forEach((r) => knownRequestIdsRef.current.add(r.id));
+      hasSyncedServerRef.current = true;
+
+      setCustomerRequests((prev) => {
+        const serverIds = new Set(serverReqs.map((r) => r.id));
+        const pendingLocal = prev.filter(
+          (p) => !serverIds.has(p.id) && !INITIAL_CUSTOMER_REQUESTS.some((init) => init.id === p.id)
+        );
+        return [...serverReqs, ...pendingLocal];
+      });
+    },
+    [currentAdminUser, triggerIncomingNotification]
+  );
+
+  useEffect(() => {
+    if (!currentAdminUser) return;
+    void syncCentralCrm(false);
+    const interval = setInterval(() => {
+      void syncCentralCrm(true);
+    }, 15000);
+    return () => clearInterval(interval);
+  }, [currentAdminUser, syncCentralCrm]);
+
+  useEffect(() => {
+    if (isBackendOpen && currentAdminUser) {
+      void syncCentralCrm(false);
+    }
+  }, [isBackendOpen, currentAdminUser, syncCentralCrm]);
 
   const handleOpenRequestProduct = (query?: string, category?: string) => {
     setRequestModalQuery(query || '');
@@ -355,34 +455,52 @@ export default function App() {
   };
 
   const handleAddCustomerRequest = (newReq: CustomerRequest) => {
-    setCustomerRequests((prev) => [newReq, ...prev]);
+    knownRequestIdsRef.current.add(newReq.id);
+    setCustomerRequests((prev) => [newReq, ...prev.filter((r) => r.id !== newReq.id)]);
+    triggerIncomingNotification(newReq);
+
+    void authService.submitCustomerRequest(newReq).then((res) => {
+      if (res.success && res.request) {
+        knownRequestIdsRef.current.add(res.request.id);
+        setCustomerRequests((prev) =>
+          prev.map((r) => (r.id === newReq.id ? res.request! : r))
+        );
+      }
+    });
   };
 
   const handleUpdateCustomerRequestStatus = (id: string, status: CustomerRequest['status']) => {
     setCustomerRequests((prev) =>
       prev.map((r) => (r.id === id ? { ...r, status } : r))
     );
+    void authService.updateCrmRequestStatus(id, status);
   };
 
   const handleDeleteCustomerRequest = (id: string) => {
     setCustomerRequests((prev) => prev.filter((r) => r.id !== id));
+    void authService.deleteCrmRequest(id);
   };
 
   const handleOrderSuccess = (confirmation: OrderConfirmation) => {
     setBuyingProduct(null);
     setOrderConfirmation(confirmation);
 
-    // Automatically record customer order into Admin Inbox
+    const modeLabel = confirmation.deliveryMethod === 'pickup' ? 'Retrait boutique' : 'Livraison express';
+    const paymentLabel = confirmation.paymentMethod === 'counter' ? 'Au comptoir' : 'En ligne';
+    const locationSegment = confirmation.customerLocation ? ` • Localisation : ${confirmation.customerLocation}` : '';
+
+    // Automatically record customer order into Admin CRM (local + central DB + email alert)
     const newReq: CustomerRequest = {
       id: confirmation.orderId,
       type: 'order',
       customerName: confirmation.customerName,
       customerPhone: confirmation.customerPhone,
       customerEmail: confirmation.customerEmail,
+      customerLocation: confirmation.customerLocation,
       title: `${confirmation.productName} (x${confirmation.quantity})`,
-      details: confirmation.notes 
-        ? `${confirmation.notes} • Mode : ${confirmation.deliveryMethod === 'pickup' ? 'Retrait boutique' : 'Livraison express'}`
-        : `Commande en ligne • Mode : ${confirmation.deliveryMethod === 'pickup' ? 'Retrait boutique' : 'Livraison express'} • Paiement : ${confirmation.paymentMethod === 'counter' ? 'Au comptoir' : 'En ligne'}`,
+      details: confirmation.notes
+        ? `${confirmation.notes} • Mode : ${modeLabel}${locationSegment}`
+        : `Commande en ligne • Mode : ${modeLabel} • Paiement : ${paymentLabel}${locationSegment}`,
       quantity: confirmation.quantity,
       totalPrice: confirmation.totalPrice,
       deliveryMethod: confirmation.deliveryMethod,
@@ -421,6 +539,7 @@ export default function App() {
         productsCount={products.length}
         storeSettings={storeSettings}
         currentUser={currentAdminUser}
+        newRequestsCount={customerRequests.filter((r) => r.status === 'new').length}
       />
 
       {/* Main Content Area */}
@@ -541,6 +660,74 @@ export default function App() {
         currentUser={currentAdminUser}
         onCurrentUserChange={setCurrentAdminUser}
       />
+
+      {/* Live Incoming Order / CRM Notification Toast */}
+      {incomingNotification && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 max-w-sm w-[calc(100vw-2rem)] bg-white border-2 border-[#3f704d] rounded-2xl shadow-2xl p-4 space-y-2.5 animate-in slide-in-from-bottom-4 duration-300"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center space-x-2">
+              <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
+                <Bell className="w-4 h-4 animate-bounce" />
+              </div>
+              <div>
+                <p className="text-xs font-extrabold text-emerald-950">
+                  Nouvelle commande enregistrée
+                </p>
+                <p className="text-[11px] text-gray-500 font-mono">{incomingNotification.id}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIncomingNotification(null)}
+              className="p-1 text-gray-400 hover:text-gray-700 rounded-lg cursor-pointer"
+              aria-label="Fermer la notification"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="bg-emerald-50/70 rounded-xl p-2.5 border border-emerald-100 text-xs space-y-1">
+            <p className="font-bold text-gray-900 truncate">{incomingNotification.title}</p>
+            <p className="text-gray-700">
+              {incomingNotification.customerName} • <span className="font-semibold">{incomingNotification.customerPhone}</span>
+            </p>
+            {incomingNotification.customerLocation && (
+              <p className="text-[11px] text-emerald-900 flex items-center space-x-1 truncate">
+                <MapPin className="w-3 h-3 text-emerald-700 shrink-0" />
+                <span className="truncate">{incomingNotification.customerLocation}</span>
+              </p>
+            )}
+            <p className="text-[11px] text-emerald-800 flex items-center space-x-1 font-medium pt-0.5">
+              <Mail className="w-3 h-3 shrink-0" />
+              <span>Synchronisé au CRM & envoyé à 3communesinfo@gmail.com</span>
+            </p>
+          </div>
+
+          <div className="flex items-center justify-end space-x-2">
+            <button
+              type="button"
+              onClick={() => setIncomingNotification(null)}
+              className="px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-lg cursor-pointer"
+            >
+              Fermer
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIncomingNotification(null);
+                setIsBackendOpen(true);
+              }}
+              className="px-3 py-1.5 text-xs font-bold bg-[#3f704d] hover:bg-[#335c3f] text-white rounded-lg cursor-pointer"
+            >
+              Ouvrir dans le CRM
+            </button>
+          </div>
+        </div>
+      )}
 
     </div>
   );

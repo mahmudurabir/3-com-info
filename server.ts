@@ -1149,16 +1149,19 @@ app.get('/api/crm/my-requests', authenticateSession, (req: AuthRequest, res: Res
 app.post('/api/crm/requests', (req: Request, res: Response) => {
   try {
     const { 
+      id,
       type, 
       customerName, 
       customerPhone, 
       customerEmail, 
+      customerLocation,
       title, 
       details, 
       quantity, 
       totalPrice, 
       deliveryMethod, 
-      paymentMethod 
+      paymentMethod,
+      channel
     } = req.body;
 
     if (!customerName || !customerPhone || !title) {
@@ -1167,19 +1170,24 @@ app.post('/api/crm/requests', (req: Request, res: Response) => {
 
     const sanitizedName = sanitizeInputString(customerName);
     const sanitizedPhone = sanitizeInputString(customerPhone);
-    const sanitizedEmail = customerEmail ? sanitizeInputString(customerEmail) : undefined;
+    const sanitizedEmail = customerEmail && customerEmail !== 'Not specified' ? sanitizeInputString(customerEmail) : undefined;
+    const sanitizedLocation = customerLocation ? sanitizeInputString(customerLocation) : undefined;
     const sanitizedTitle = sanitizeInputString(title);
     const sanitizedDetails = details ? sanitizeInputString(details) : undefined;
+    const rawId = typeof id === 'string' ? id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) : '';
+    const allowedChannels = ['web', 'whatsapp', 'email'] as const;
+    const safeChannel = allowedChannels.includes(channel) ? channel : 'web';
 
     const db = readDatabase();
     if (!db.customerRequests) db.customerRequests = [];
 
     const newRequest: CustomerRequest = {
-      id: (type === 'order' ? 'ORD-3CI-' : 'REQ-') + Date.now().toString().slice(-4),
+      id: rawId || ((type === 'order' ? 'ORD-3CI-' : 'REQ-') + Date.now().toString().slice(-4)),
       type: type || 'product_request',
       customerName: sanitizedName,
       customerPhone: sanitizedPhone,
       customerEmail: sanitizedEmail,
+      customerLocation: sanitizedLocation,
       title: sanitizedTitle,
       details: sanitizedDetails,
       quantity: Number(quantity) || 1,
@@ -1188,13 +1196,82 @@ app.post('/api/crm/requests', (req: Request, res: Response) => {
       paymentMethod: paymentMethod === 'online' ? 'online' : 'counter',
       date: new Date().toISOString(),
       status: 'new',
-      channel: 'web'
+      channel: safeChannel
     };
 
-    db.customerRequests.unshift(newRequest);
+    const existingIdx = db.customerRequests.findIndex((r) => r.id === newRequest.id);
+    if (existingIdx >= 0) {
+      db.customerRequests[existingIdx] = newRequest;
+    } else {
+      db.customerRequests.unshift(newRequest);
+    }
     writeDatabase(db);
 
-    return res.status(201).json({ success: true, request: newRequest });
+    // Fire-and-forget notification email to 3communesinfo@gmail.com
+    const storeEmail = '3communesinfo@gmail.com';
+    const subject = `[3 Communes] Nouvelle commande ${newRequest.id} - ${newRequest.title}`;
+    const modeLabel = newRequest.deliveryMethod === 'delivery' ? 'Livraison express' : 'Retrait boutique';
+    const paymentLabel = newRequest.paymentMethod === 'online' ? 'En ligne / CB' : 'Au comptoir';
+    const resendKey = process.env.RESEND_API_KEY;
+    const appOrigin = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
+
+    void (async () => {
+      try {
+        if (resendKey) {
+          await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendKey}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              from: '3 Communes Boutique <onboarding@resend.dev>',
+              to: [storeEmail],
+              subject,
+              text: [
+                `Référence : ${newRequest.id}`,
+                `Commande : ${newRequest.title} (x${newRequest.quantity})`,
+                `Total : ${(newRequest.totalPrice || 0).toFixed(2)} €`,
+                `Client : ${newRequest.customerName} (${newRequest.customerPhone})`,
+                `Localisation : ${newRequest.customerLocation || 'Non renseignée'}`,
+                `Mode : ${modeLabel} • Paiement : ${paymentLabel}`,
+                `Détails : ${newRequest.details || '-'}`
+              ].join('\n')
+            })
+          });
+        } else {
+          await fetch(`https://formsubmit.co/ajax/${storeEmail}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Origin: appOrigin,
+              Referer: appOrigin
+            },
+            body: JSON.stringify({
+              _subject: subject,
+              _template: 'table',
+              _captcha: 'false',
+              Reference: newRequest.id,
+              Client: newRequest.customerName,
+              Telephone: newRequest.customerPhone,
+              Email: newRequest.customerEmail || 'Non renseigné',
+              Localisation: newRequest.customerLocation || 'Non renseignée',
+              Commande: newRequest.title,
+              Quantite: String(newRequest.quantity || 1),
+              Total: `${(newRequest.totalPrice || 0).toFixed(2)} €`,
+              Mode: modeLabel,
+              Paiement: paymentLabel,
+              Details: newRequest.details || '-'
+            })
+          });
+        }
+      } catch (err) {
+        console.warn('Email dispatch warning:', err);
+      }
+    })();
+
+    return res.status(201).json({ success: true, request: newRequest, emailTarget: storeEmail });
   } catch {
     return res.status(500).json({ error: 'Erreur lors de l\'enregistrement de votre demande.' });
   }

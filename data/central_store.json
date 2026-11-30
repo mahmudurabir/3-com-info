@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-11-30T19:03:02.829Z",
+  "updatedAt": "2026-11-30T19:31:22.100Z",
   "admins": [
     {
       "id": "admin-1",
@@ -1000,6 +1000,20 @@
   ],
   "backups": [
     {
+      "id": "backup-1796067079864",
+      "timestamp": "2026-11-30T19:31:19.864Z",
+      "filename": "backup_2026-11-30T19-31-19-863Z.enc",
+      "sizeBytes": 40605,
+      "checksum": "c8062e05981c320d76ef58f46f9015a47716ff50d841f65ce905fc397d6aeee6"
+    },
+    {
+      "id": "backup-1796066796007",
+      "timestamp": "2026-11-30T19:26:36.007Z",
+      "filename": "backup_2026-11-30T19-26-36-005Z.enc",
+      "sizeBytes": 40605,
+      "checksum": "a6ae8db659f644fbe09f760179d28b02d393016ce41750fd8a0121184c131c97"
+    },
+    {
       "id": "backup-1796065380179",
       "timestamp": "2026-11-30T19:03:00.179Z",
       "filename": "backup_2026-11-30T19-03-00-178Z.enc",
@@ -1054,20 +1068,6 @@
       "filename": "backup_2026-11-10T18-29-29-175Z.enc",
       "sizeBytes": 23401,
       "checksum": "2a24e9efd0d057dd485357f43fef56a814271b7e64d606114f488fb4432180a6"
-    },
-    {
-      "id": "backup-1794335179230",
-      "timestamp": "2026-11-10T18:26:19.230Z",
-      "filename": "backup_2026-11-10T18-26-19-229Z.enc",
-      "sizeBytes": 19651,
-      "checksum": "d8cd2ac4f2a9fdad97ee1fd0417756490ed6c2e2c696307ea18cfc70b6569d40"
-    },
-    {
-      "id": "backup-1794335048725",
-      "timestamp": "2026-11-10T18:24:08.725Z",
-      "filename": "backup_2026-11-10T18-24-08-721Z.enc",
-      "sizeBytes": 19387,
-      "checksum": "5bccff7bfe5d91f9d751951dde4efc916235ba143e95f2762a1896199926c443"
     }
   ]
 }

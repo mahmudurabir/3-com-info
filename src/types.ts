@@ -41,6 +41,7 @@ export interface OrderConfirmation {
   customerName: string;
   customerPhone: string;
   customerEmail: string;
+  customerLocation?: string;
   productName: string;
   quantity: number;
   unitPrice: number;
@@ -57,6 +58,7 @@ export interface CustomerRequest {
   customerName: string;
   customerPhone: string;
   customerEmail?: string;
+  customerLocation?: string;
   title: string;
   details?: string;
   quantity?: number;

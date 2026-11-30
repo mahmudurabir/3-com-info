@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS customer_requests (
   customer_name TEXT NOT NULL,
   customer_phone TEXT NOT NULL,
   customer_email TEXT,
+  customer_location TEXT,
   title TEXT NOT NULL,
   details TEXT,
   quantity INTEGER DEFAULT 1,

@@ -70,6 +70,12 @@ export const OrderReceiptModal: React.FC<OrderReceiptModalProps> = ({ order, onC
                 <span className="text-gray-700">{order.customerEmail}</span>
               </div>
             )}
+            {order.customerLocation && (
+              <div className="flex justify-between gap-3">
+                <span className="text-gray-500 shrink-0">Localisation :</span>
+                <span className="text-gray-800 font-medium text-right">{order.customerLocation}</span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-gray-500">Mode de retrait :</span>
               <strong className="text-emerald-800">
@@ -102,6 +108,13 @@ export const OrderReceiptModal: React.FC<OrderReceiptModalProps> = ({ order, onC
             <span className="text-2xl font-black text-emerald-900">
               {order.totalPrice.toFixed(2)} €
             </span>
+          </div>
+
+          <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-start space-x-2 text-[11px] text-emerald-900">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+            <div>
+              Commande enregistrée dans le CRM et notification transmise à <strong>3communesinfo@gmail.com</strong>.
+            </div>
           </div>
 
           {order.deliveryMethod === 'pickup' && (

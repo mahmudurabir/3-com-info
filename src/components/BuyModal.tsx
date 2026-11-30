@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Product, OrderConfirmation } from '../types';
-import { X, Check, ShieldCheck, MapPin, Truck, CreditCard, Banknote, ShoppingBag } from 'lucide-react';
+import { X, Check, ShieldCheck, MapPin, Truck, CreditCard, Banknote, ShoppingBag, Navigation } from 'lucide-react';
 
 interface BuyModalProps {
   product: Product | null;
@@ -17,6 +17,9 @@ export const BuyModal: React.FC<BuyModalProps> = ({
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
+  const [customerLocation, setCustomerLocation] = useState('');
+  const [geoStatus, setGeoStatus] = useState<string | null>(null);
+  const [isLocating, setIsLocating] = useState(false);
   const [deliveryMethod, setDeliveryMethod] = useState<'pickup' | 'delivery'>('pickup');
   const [paymentMethod, setPaymentMethod] = useState<'counter' | 'online'>('counter');
   const [notes, setNotes] = useState('');
@@ -26,6 +29,29 @@ export const BuyModal: React.FC<BuyModalProps> = ({
 
   const totalPrice = product.price * quantity;
 
+  const handleDetectLocation = () => {
+    if (!navigator.geolocation) {
+      setGeoStatus('Géolocalisation non prise en charge par ce navigateur.');
+      return;
+    }
+    setIsLocating(true);
+    setGeoStatus(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude.toFixed(5);
+        const lng = pos.coords.longitude.toFixed(5);
+        setCustomerLocation(`GPS: ${lat}, ${lng}`);
+        setGeoStatus('Position GPS ajoutée.');
+        setIsLocating(false);
+      },
+      () => {
+        setGeoStatus('Autorisation GPS refusée. Saisissez votre adresse manuellement.');
+        setIsLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerName || !customerPhone) return;
@@ -33,11 +59,13 @@ export const BuyModal: React.FC<BuyModalProps> = ({
     setIsSubmitting(true);
     setTimeout(() => {
       const orderId = 'ORD-3CI-' + Math.floor(1000 + Math.random() * 9000);
+      const cleanLocation = customerLocation.trim();
       const confirmation: OrderConfirmation = {
         orderId,
         customerName,
         customerPhone,
         customerEmail: customerEmail || 'Not specified',
+        customerLocation: cleanLocation || (deliveryMethod === 'pickup' ? 'Retrait boutique (Romainville)' : 'Non précisée'),
         productName: product.name,
         quantity,
         unitPrice: product.price,
@@ -54,7 +82,7 @@ export const BuyModal: React.FC<BuyModalProps> = ({
 
       setIsSubmitting(false);
       onSuccess(confirmation);
-    }, 600);
+    }, 450);
   };
 
   return (
@@ -254,6 +282,34 @@ export const BuyModal: React.FC<BuyModalProps> = ({
                   onChange={(e) => setCustomerEmail(e.target.value)}
                   className="w-full px-3 py-2 text-xs sm:text-sm bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-700"
                 />
+              </div>
+
+              <div className="sm:col-span-2">
+                <div className="flex items-center justify-between mb-1 gap-2">
+                  <label className="block text-xs font-semibold text-gray-700">
+                    Localisation / Adresse {deliveryMethod === 'delivery' ? '*' : '(Ville ou Quartier)'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleDetectLocation}
+                    disabled={isLocating}
+                    className="inline-flex items-center space-x-1 text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition cursor-pointer disabled:opacity-60"
+                  >
+                    <Navigation className="w-3 h-3" />
+                    <span>{isLocating ? 'Localisation...' : 'Ma position GPS'}</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required={deliveryMethod === 'delivery'}
+                  placeholder="ex. 12 rue de Paris, 93230 Romainville ou quartier"
+                  value={customerLocation}
+                  onChange={(e) => setCustomerLocation(e.target.value)}
+                  className="w-full px-3 py-2 text-xs sm:text-sm bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                />
+                {geoStatus && (
+                  <p className="text-[11px] text-emerald-700 mt-1">{geoStatus}</p>
+                )}
               </div>
             </div>
 

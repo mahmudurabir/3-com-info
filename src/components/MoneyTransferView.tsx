@@ -167,7 +167,7 @@ const COUNTRY_CONFIGS: Record<string, CountryRateConfig> = {
 
 export const MoneyTransferView: React.FC<MoneyTransferProps> = ({ partners }) => {
   const [selectedCountryKey, setSelectedCountryKey] = useState<string>('Bangladesh');
-  const [sendAmountEuro, setSendAmountEuro] = useState<number>(150);
+  const [sendAmountInput, setSendAmountInput] = useState<string>('150');
   const [selectedPartner, setSelectedPartner] = useState<string>('Western Union');
 
   // Real-time rates state
@@ -261,8 +261,9 @@ export const MoneyTransferView: React.FC<MoneyTransferProps> = ({ partners }) =>
 
   const currentCountry = COUNTRY_CONFIGS[selectedCountryKey] || COUNTRY_CONFIGS['Bangladesh'];
   const activeRate = liveRates[currentCountry.currencyCode] || currentCountry.defaultRate;
-  
-  const payoutAmount = (sendAmountEuro * activeRate).toLocaleString('fr-FR', {
+  const numericSendAmount = parseFloat(sendAmountInput.replace(',', '.')) || 0;
+
+  const payoutAmount = (numericSendAmount * activeRate).toLocaleString('fr-FR', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
@@ -397,11 +398,16 @@ export const MoneyTransferView: React.FC<MoneyTransferProps> = ({ partners }) =>
                     €
                   </span>
                   <input
-                    type="number"
-                    min="10"
-                    step="5"
-                    value={sendAmountEuro}
-                    onChange={(e) => setSendAmountEuro(Math.max(1, Number(e.target.value)))}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0"
+                    value={sendAmountInput}
+                    onChange={(e) => {
+                      const val = e.target.value.replace(',', '.');
+                      if (/^\d*(\.\d*)?$/.test(val)) {
+                        setSendAmountInput(val);
+                      }
+                    }}
                     className="w-full bg-emerald-50/40 border border-emerald-200 rounded-xl pl-8 pr-4 py-2.5 text-sm sm:text-base font-extrabold text-emerald-950 focus:outline-none focus:ring-2 focus:ring-emerald-700"
                   />
                 </div>

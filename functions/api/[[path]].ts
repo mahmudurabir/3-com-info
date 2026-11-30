@@ -23,6 +23,7 @@ interface Env {
   DB: D1Database;
   JWT_SECRET?: string;
   ENVIRONMENT?: string;
+  RESEND_API_KEY?: string;
 }
 
 interface PagesContext {
@@ -31,6 +32,7 @@ interface PagesContext {
   params: {
     path?: string | string[];
   };
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 interface AdminRow {
@@ -388,6 +390,7 @@ async function ensureSeedData(db: D1Database): Promise<void> {
         customer_name TEXT NOT NULL,
         customer_phone TEXT NOT NULL,
         customer_email TEXT,
+        customer_location TEXT,
         title TEXT NOT NULL,
         details TEXT,
         quantity INTEGER DEFAULT 1,
@@ -415,6 +418,11 @@ async function ensureSeedData(db: D1Database): Promise<void> {
         uploaded_by TEXT
       )`)
     ]);
+    try {
+      await db.prepare('ALTER TABLE customer_requests ADD COLUMN customer_location TEXT').run();
+    } catch {
+      // Column already exists
+    }
     schemaReadyInIsolate = true;
   }
 
@@ -1387,6 +1395,7 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
         customer_name: string;
         customer_phone: string;
         customer_email?: string;
+        customer_location?: string;
         title: string;
         details?: string;
         quantity: number;
@@ -1404,6 +1413,7 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
         customerName: r.customer_name,
         customerPhone: r.customer_phone,
         customerEmail: r.customer_email,
+        customerLocation: r.customer_location,
         title: r.title,
         details: r.details,
         quantity: r.quantity,
@@ -1433,6 +1443,7 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
           customer_name: string;
           customer_phone: string;
           customer_email?: string;
+          customer_location?: string;
           title: string;
           details?: string;
           quantity: number;
@@ -1449,6 +1460,7 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
         customerName: r.customer_name,
         customerPhone: r.customer_phone,
         customerEmail: r.customer_email,
+        customerLocation: r.customer_location,
         title: r.title,
         details: r.details,
         quantity: r.quantity,
@@ -1464,29 +1476,36 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
 
     if (subPath === '/crm/requests' && method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as {
+        id?: string;
         type?: string;
         customerName?: string;
         customerPhone?: string;
         customerEmail?: string;
+        customerLocation?: string;
         title?: string;
         details?: string;
         quantity?: number;
         totalPrice?: number;
         deliveryMethod?: string;
         paymentMethod?: string;
+        channel?: string;
       };
       if (!body.customerName || !body.customerPhone || !body.title) {
         return jsonResponse({ error: 'Veuillez renseigner votre nom, téléphone et le produit/service.' }, 400);
       }
 
-      const id = (body.type === 'order' ? 'ORD-3CI-' : 'REQ-') + Date.now().toString().slice(-4);
+      const rawId = typeof body.id === 'string' ? body.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) : '';
+      const id = rawId || ((body.type === 'order' ? 'ORD-3CI-' : 'REQ-') + Date.now().toString().slice(-4));
       const date = new Date().toISOString();
+      const allowedChannels = ['web', 'whatsapp', 'email'];
+      const safeChannel = allowedChannels.includes(body.channel || '') ? body.channel! : 'web';
       const newReq = {
         id,
         type: body.type || 'product_request',
         customerName: sanitizeInputString(body.customerName),
         customerPhone: sanitizeInputString(body.customerPhone),
-        customerEmail: body.customerEmail ? sanitizeInputString(body.customerEmail) : undefined,
+        customerEmail: body.customerEmail && body.customerEmail !== 'Not specified' ? sanitizeInputString(body.customerEmail) : undefined,
+        customerLocation: body.customerLocation ? sanitizeInputString(body.customerLocation) : undefined,
         title: sanitizeInputString(body.title),
         details: body.details ? sanitizeInputString(body.details) : undefined,
         quantity: Number(body.quantity) || 1,
@@ -1495,13 +1514,13 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
         paymentMethod: body.paymentMethod === 'online' ? 'online' : 'counter',
         date,
         status: 'new',
-        channel: 'web'
+        channel: safeChannel
       };
 
       await db
         .prepare(
-          `INSERT INTO customer_requests (id, type, customer_name, customer_phone, customer_email, title, details, quantity, total_price, delivery_method, payment_method, date, status, channel)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'web')`
+          `INSERT OR REPLACE INTO customer_requests (id, type, customer_name, customer_phone, customer_email, customer_location, title, details, quantity, total_price, delivery_method, payment_method, date, status, channel)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?)`
         )
         .bind(
           newReq.id,
@@ -1509,17 +1528,26 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
           newReq.customerName,
           newReq.customerPhone,
           newReq.customerEmail || null,
+          newReq.customerLocation || null,
           newReq.title,
           newReq.details || null,
           newReq.quantity,
           newReq.totalPrice,
           newReq.deliveryMethod,
           newReq.paymentMethod,
-          newReq.date
+          newReq.date,
+          newReq.channel
         )
         .run();
 
-      return jsonResponse({ success: true, request: newReq }, 201);
+      const emailPromise = dispatchStoreOrderEmailEdge(newReq, env, request.url);
+      if (context.waitUntil) {
+        context.waitUntil(emailPromise);
+      } else {
+        await emailPromise;
+      }
+
+      return jsonResponse({ success: true, request: newReq, emailTarget: '3communesinfo@gmail.com' }, 201);
     }
 
     if (subPath.startsWith('/crm/requests/') && (method === 'PATCH' || method === 'DELETE')) {
@@ -1692,4 +1720,91 @@ async function recordFailedAttempt(
   }
 
   return { attemptsCount: maxCount, isNowLocked };
+}
+
+async function dispatchStoreOrderEmailEdge(
+  order: {
+    id: string;
+    type: string;
+    customerName: string;
+    customerPhone: string;
+    customerEmail?: string;
+    customerLocation?: string;
+    title: string;
+    details?: string;
+    quantity: number;
+    totalPrice: number;
+    deliveryMethod: string;
+    paymentMethod: string;
+    date: string;
+  },
+  env: Env,
+  requestUrl: string
+): Promise<void> {
+  const storeEmail = '3communesinfo@gmail.com';
+  const subject = `[3 Communes] Nouvelle commande ${order.id} - ${order.title}`;
+  const modeLabel = order.deliveryMethod === 'delivery' ? 'Livraison express' : 'Retrait boutique';
+  const paymentLabel = order.paymentMethod === 'online' ? 'En ligne / CB' : 'Au comptoir';
+  const plainSummary = [
+    `Nouvelle commande / demande reçue sur 3 Communes Informatique`,
+    `Référence : ${order.id}`,
+    `Article / Service : ${order.title}`,
+    `Quantité : ${order.quantity}`,
+    `Montant total : ${order.totalPrice.toFixed(2)} €`,
+    `Client : ${order.customerName}`,
+    `Téléphone : ${order.customerPhone}`,
+    `E-mail client : ${order.customerEmail || 'Non renseigné'}`,
+    `Localisation / Adresse : ${order.customerLocation || 'Non renseignée'}`,
+    `Mode : ${modeLabel} • Paiement : ${paymentLabel}`,
+    `Détails : ${order.details || '-'}`,
+    `Date : ${order.date}`
+  ].join('\n');
+
+  try {
+    if (env.RESEND_API_KEY) {
+      await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${env.RESEND_API_KEY}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          from: '3 Communes Boutique <onboarding@resend.dev>',
+          to: [storeEmail],
+          subject,
+          text: plainSummary
+        })
+      });
+      return;
+    }
+
+    const origin = new URL(requestUrl).origin;
+    await fetch(`https://formsubmit.co/ajax/${storeEmail}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: origin,
+        Referer: origin
+      },
+      body: JSON.stringify({
+        _subject: subject,
+        _template: 'table',
+        _captcha: 'false',
+        Reference: order.id,
+        Client: order.customerName,
+        Telephone: order.customerPhone,
+        Email: order.customerEmail || 'Non renseigné',
+        Localisation: order.customerLocation || 'Non renseignée',
+        Commande: order.title,
+        Quantite: String(order.quantity),
+        Total: `${order.totalPrice.toFixed(2)} €`,
+        Mode: modeLabel,
+        Paiement: paymentLabel,
+        Details: order.details || '-'
+      })
+    });
+  } catch (emailErr) {
+    console.warn('Email dispatch warning:', emailErr);
+  }
 }

@@ -11,7 +11,8 @@ import {
   Printer, 
   Wrench, 
   Layers,
-  ShieldCheck
+  ShieldCheck,
+  Bell
 } from 'lucide-react';
 import { WhatsAppIcon } from './WhatsAppIcon';
 import { AdminAccount } from '../types';
@@ -23,6 +24,7 @@ interface NavbarProps {
   productsCount: number;
   storeSettings?: StoreSettings;
   currentUser?: AdminAccount | null;
+  newRequestsCount?: number;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -30,7 +32,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   setActiveTab,
   onOpenBackend,
   storeSettings,
-  currentUser
+  currentUser,
+  newRequestsCount = 0
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -126,6 +129,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span className="text-[9px] bg-emerald-800 text-emerald-200 px-1.5 py-0.2 rounded-full font-semibold">
                   {currentUser.role}
                 </span>
+                {newRequestsCount > 0 && (
+                  <span className="inline-flex items-center space-x-0.5 bg-red-600 text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded-full animate-pulse">
+                    <Bell className="w-2.5 h-2.5" />
+                    <span>{newRequestsCount}</span>
+                  </span>
+                )}
               </button>
             )}
 

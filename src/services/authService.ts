@@ -1,9 +1,15 @@
 import { AdminAccount, AuditLogEntry, CustomerRequest } from '../types';
 
-// Clean up any legacy tokens from localStorage to satisfy zero-token localStorage security requirement
+// Clean up any legacy tokens or cached admin/audit records from localStorage
 try {
   localStorage.removeItem('3communes_central_auth_token');
   localStorage.removeItem('3communes_active_admin_session');
+  localStorage.removeItem('3communes_admin_accounts_v2');
+  localStorage.removeItem('3communes_admin_accounts_v1');
+  localStorage.removeItem('3communes_admin_accounts');
+  localStorage.removeItem('3communes_admins');
+  localStorage.removeItem('3communes_audit_logs_v1');
+  localStorage.removeItem('3communes_active_admin_v2');
 } catch {}
 
 // In-memory-only fallback token for environments where cross-origin cookies are restricted (never written to localStorage/sessionStorage)
@@ -38,8 +44,16 @@ export interface LoginResponse {
   admin?: AdminAccount;
   role?: string;
   requireMfa?: boolean;
+  mfaSetupRequired?: boolean;
   mfaChallengeToken?: string;
-  debugCode?: string;
+  error?: string;
+}
+
+export interface MfaSetupResponse {
+  success: boolean;
+  secret?: string;
+  otpauthUrl?: string;
+  recoveryCodes?: string[];
   error?: string;
 }
 
@@ -74,10 +88,24 @@ export const authService = {
     } catch {}
   },
 
-  // Perform central user registration directly to backend database
-  async register(identifier: string, password: string, name?: string): Promise<LoginResponse> {
+  // Check whether first-run Super Admin setup is needed
+  async checkSetupStatus(): Promise<boolean> {
     try {
-      const response = await fetch('/api/auth/register', {
+      const response = await fetch('/api/auth/setup-status', {
+        method: 'GET',
+        credentials: 'include'
+      });
+      const parsed = await safeParseJson<{ needsSetup?: boolean }>(response);
+      return Boolean(parsed.okJson && parsed.data?.needsSetup);
+    } catch {
+      return false;
+    }
+  },
+
+  // Claim initial Super Admin account on a fresh installation
+  async bootstrapAdmin(identifier: string, password: string, name?: string): Promise<LoginResponse> {
+    try {
+      const response = await fetch('/api/auth/bootstrap-admin', {
         method: 'POST',
         credentials: 'include',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -88,19 +116,26 @@ export const authService = {
         })
       });
 
-      const parsed = await safeParseJson<{ success?: boolean; token?: string; admin?: AdminAccount; role?: string; error?: string }>(response);
+      const parsed = await safeParseJson<{
+        success?: boolean;
+        token?: string;
+        mfaSetupRequired?: boolean;
+        admin?: AdminAccount;
+        role?: string;
+        error?: string;
+      }>(response);
       if (!parsed.okJson || !parsed.data) {
         return {
           success: false,
-          error: `Le serveur API (/api/auth/register) a répondu HTTP ${response.status} sans JSON valide. Vérifiez le déploiement Cloudflare Pages et le binding D1 "DB".`
+          error: `Le serveur API (/api/auth/bootstrap-admin) a répondu HTTP ${response.status} sans JSON valide.`
         };
       }
 
       const data = parsed.data;
-      if (!response.ok) {
+      if (!response.ok || !data.success) {
         return {
           success: false,
-          error: data.error || 'Erreur lors de la création du compte.'
+          error: data.error || 'Erreur lors de l\'initialisation du compte Super Admin.'
         };
       }
 
@@ -110,11 +145,11 @@ export const authService = {
 
       return {
         success: true,
+        mfaSetupRequired: Boolean(data.mfaSetupRequired),
         admin: data.admin,
         role: data.role
       };
-    } catch (err) {
-      console.error('Network error during registration:', err);
+    } catch {
       return {
         success: false,
         error: 'Impossible de joindre le serveur central. Vérifiez votre connexion.'
@@ -122,34 +157,8 @@ export const authService = {
     }
   },
 
-  // Synchronize legacy accounts from browser storage to the central backend database
-  async syncLocalAccounts(localAccounts: AdminAccount[]): Promise<void> {
-    if (!Array.isArray(localAccounts) || localAccounts.length === 0) return;
-    const defaultIds = ['admin', 'safayetsharif5', 'manager', 'staff'];
-
-    for (const acc of localAccounts) {
-      if (!acc || !acc.username || !acc.password) continue;
-      const cleanUser = acc.username.trim().toLowerCase();
-      if (defaultIds.includes(cleanUser)) continue;
-
-      try {
-        await fetch('/api/auth/register', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            identifier: acc.username,
-            email: acc.email,
-            password: acc.password,
-            name: acc.name
-          })
-        });
-      } catch {}
-    }
-  },
-
   // Perform central login request to backend with HttpOnly cookie + memory Bearer fallback
-  async login(identifier: string, password?: string, isQuickLogin = false, mfaCode?: string, mfaChallengeToken?: string): Promise<LoginResponse> {
+  async login(identifier: string, password?: string, mfaCode?: string, mfaChallengeToken?: string): Promise<LoginResponse> {
     try {
       const response = await fetch('/api/auth/login', {
         method: 'POST',
@@ -158,7 +167,6 @@ export const authService = {
         body: JSON.stringify({
           identifier,
           password: password || '',
-          isQuickLogin,
           mfaCode,
           mfaChallengeToken
         })
@@ -167,11 +175,11 @@ export const authService = {
       const parsed = await safeParseJson<{
         success?: boolean;
         token?: string;
+        mfaSetupRequired?: boolean;
         admin?: AdminAccount;
         role?: string;
         requireMfa?: boolean;
         mfaChallengeToken?: string;
-        debugCode?: string;
         message?: string;
         error?: string;
       }>(response);
@@ -191,7 +199,6 @@ export const authService = {
             success: false,
             requireMfa: true,
             mfaChallengeToken: data.mfaChallengeToken,
-            debugCode: data.debugCode,
             error: data.message || 'Authentification à deux facteurs requise.'
           };
         }
@@ -207,6 +214,7 @@ export const authService = {
 
       return {
         success: true,
+        mfaSetupRequired: Boolean(data.mfaSetupRequired),
         admin: data.admin,
         role: data.role
       };
@@ -259,8 +267,99 @@ export const authService = {
     }
   },
 
+  // Start TOTP 2FA enrollment (returns Base32 secret, otpauth URI, and single-use recovery codes)
+  async setupMfa(): Promise<MfaSetupResponse> {
+    try {
+      const response = await fetch('/api/auth/mfa/setup', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' })
+      });
+      const parsed = await safeParseJson<{
+        success?: boolean;
+        secret?: string;
+        otpauthUrl?: string;
+        recoveryCodes?: string[];
+        error?: string;
+      }>(response);
+      if (!parsed.okJson || !parsed.data) {
+        return { success: false, error: `Réponse invalide du serveur (HTTP ${response.status}).` };
+      }
+      if (!response.ok || !parsed.data.success) {
+        return { success: false, error: parsed.data.error || 'Impossible de préparer la 2FA.' };
+      }
+      return {
+        success: true,
+        secret: parsed.data.secret,
+        otpauthUrl: parsed.data.otpauthUrl,
+        recoveryCodes: parsed.data.recoveryCodes || []
+      };
+    } catch {
+      return { success: false, error: 'Erreur réseau lors de la préparation 2FA.' };
+    }
+  },
+
+  // Confirm TOTP 2FA enrollment with 6-digit code and upgrade session to full scope
+  async confirmMfa(code: string): Promise<LoginResponse & { message?: string }> {
+    try {
+      const response = await fetch('/api/auth/mfa/confirm', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ code })
+      });
+      const parsed = await safeParseJson<{
+        success?: boolean;
+        token?: string;
+        admin?: AdminAccount;
+        message?: string;
+        error?: string;
+      }>(response);
+      if (!parsed.okJson || !parsed.data) {
+        return { success: false, error: `Réponse invalide du serveur (HTTP ${response.status}).` };
+      }
+      if (!response.ok || !parsed.data.success) {
+        return { success: false, error: parsed.data.error || 'Code de validation 2FA incorrect.' };
+      }
+      if (parsed.data.token) {
+        inMemorySessionToken = parsed.data.token;
+      }
+      return {
+        success: true,
+        token: parsed.data.token,
+        admin: parsed.data.admin,
+        role: parsed.data.admin?.role,
+        message: parsed.data.message
+      };
+    } catch {
+      return { success: false, error: 'Erreur réseau lors de la confirmation 2FA.' };
+    }
+  },
+
+  // Disable TOTP 2FA (only permitted for non-mandatory roles with current password + TOTP code)
+  async disableMfa(currentPassword: string, code: string): Promise<{ success: boolean; message?: string; error?: string }> {
+    try {
+      const response = await fetch('/api/auth/mfa/disable', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ currentPassword, code })
+      });
+      const parsed = await safeParseJson<{ success?: boolean; message?: string; error?: string }>(response);
+      if (!parsed.okJson || !parsed.data) {
+        return { success: false, error: `Réponse invalide du serveur (HTTP ${response.status}).` };
+      }
+      if (!response.ok || !parsed.data.success) {
+        return { success: false, error: parsed.data.error || 'Impossible de désactiver la 2FA.' };
+      }
+      return { success: true, message: parsed.data.message };
+    } catch {
+      return { success: false, error: 'Erreur réseau lors de la désactivation 2FA.' };
+    }
+  },
+
   // Request password reset token (1-hour expiring single-use)
-  async forgotPassword(identifier: string): Promise<{ success: boolean; message: string; resetToken?: string }> {
+  async forgotPassword(identifier: string): Promise<{ success: boolean; message: string }> {
     try {
       const response = await fetch('/api/auth/forgot-password', {
         method: 'POST',
@@ -268,15 +367,14 @@ export const authService = {
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ identifier })
       });
-      const parsed = await safeParseJson<{ success?: boolean; message?: string; resetToken?: string; error?: string }>(response);
+      const parsed = await safeParseJson<{ success?: boolean; message?: string; error?: string }>(response);
       if (!parsed.okJson || !parsed.data) {
         return { success: false, message: `Réponse invalide du serveur (HTTP ${response.status}).` };
       }
       const data = parsed.data;
       return {
         success: data.success ?? response.ok,
-        message: data.message || data.error || 'Demande prise en compte.',
-        resetToken: data.resetToken
+        message: data.message || data.error || 'Demande prise en compte.'
       };
     } catch {
       return { success: false, message: 'Erreur réseau lors de la demande de réinitialisation.' };
@@ -307,7 +405,7 @@ export const authService = {
   },
 
   // Verify central session token via HttpOnly cookie or in-memory Bearer token
-  async verifySession(): Promise<{ valid: boolean; admin?: AdminAccount }> {
+  async verifySession(): Promise<{ valid: boolean; mfaSetupRequired?: boolean; admin?: AdminAccount }> {
     try {
       const response = await fetch('/api/auth/verify', {
         method: 'GET',
@@ -319,11 +417,15 @@ export const authService = {
         return { valid: false };
       }
 
-      const parsed = await safeParseJson<{ valid?: boolean; admin?: AdminAccount }>(response);
+      const parsed = await safeParseJson<{ valid?: boolean; mfaSetupRequired?: boolean; admin?: AdminAccount }>(response);
       if (!parsed.okJson || !parsed.data) {
         return { valid: false };
       }
-      return { valid: Boolean(parsed.data.valid), admin: parsed.data.admin };
+      return {
+        valid: Boolean(parsed.data.valid),
+        mfaSetupRequired: Boolean(parsed.data.mfaSetupRequired),
+        admin: parsed.data.admin
+      };
     } catch {
       return { valid: false };
     }
@@ -370,7 +472,10 @@ export const authService = {
   },
 
   // Update an existing admin in central database
-  async updateAdmin(id: string, updates: Partial<AdminAccount>): Promise<{ success: boolean; admin?: AdminAccount; error?: string }> {
+  async updateAdmin(
+    id: string,
+    updates: Partial<AdminAccount> & { currentPassword?: string }
+  ): Promise<{ success: boolean; admin?: AdminAccount; error?: string }> {
     try {
       const response = await fetch(`/api/auth/admins/${id}`, {
         method: 'PUT',

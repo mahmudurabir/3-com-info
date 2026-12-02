@@ -58,7 +58,9 @@ export const BuyModal: React.FC<BuyModalProps> = ({
 
     setIsSubmitting(true);
     setTimeout(() => {
-      const orderId = 'ORD-3CI-' + Math.floor(1000 + Math.random() * 9000);
+      const randArr = new Uint32Array(1);
+      crypto.getRandomValues(randArr);
+      const orderId = 'ORD-3CI-' + String(1000 + (randArr[0] % 9000));
       const cleanLocation = customerLocation.trim();
       const confirmation: OrderConfirmation = {
         orderId,

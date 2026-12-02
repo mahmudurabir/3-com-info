@@ -51,7 +51,9 @@ export const RepairsAndUnlockingView: React.FC<RepairsAndUnlockingViewProps> = (
     e.preventDefault();
     if (!customerName || !customerPhone) return;
 
-    const ord = 'REP-3CI-' + Math.floor(1000 + Math.random() * 9000);
+    const randArr = new Uint32Array(1);
+    crypto.getRandomValues(randArr);
+    const ord = 'REP-3CI-' + String(1000 + (randArr[0] % 9000));
     setBookedSuccess(`Prise en charge pré-enregistrée ! Réf : ${ord}. Venez déposer votre appareil à notre atelier au 4-6 bd de la Boissière.`);
 
     if (onSaveBooking) {

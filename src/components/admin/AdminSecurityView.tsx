@@ -11,18 +11,25 @@ import {
   KeyRound, 
   Clock, 
   FileCheck,
-  Server
+  Server,
+  Smartphone,
+  Copy
 } from 'lucide-react';
+import { AdminAccount } from '../../types';
 import { authService, SecurityAlertItem, BackupItem } from '../../services/authService';
 
 interface AdminSecurityViewProps {
   adminRole: string;
+  currentAdmin?: AdminAccount | null;
+  onAdminUpdated?: (admin: AdminAccount) => void;
   showFeedback: (msg: string) => void;
   logAuditAction: (action: string, summary: string, details?: string) => void;
 }
 
 export const AdminSecurityView: React.FC<AdminSecurityViewProps> = ({
   adminRole,
+  currentAdmin = null,
+  onAdminUpdated,
   showFeedback,
   logAuditAction
 }) => {
@@ -32,7 +39,19 @@ export const AdminSecurityView: React.FC<AdminSecurityViewProps> = ({
   const [isBackingUp, setIsBackingUp] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
 
+  // TOTP 2FA Management state
+  const [mfaSetupData, setMfaSetupData] = useState<{
+    secret: string;
+    otpauthUrl: string;
+    recoveryCodes: string[];
+  } | null>(null);
+  const [mfaConfirmCode, setMfaConfirmCode] = useState('');
+  const [mfaDisablePassword, setMfaDisablePassword] = useState('');
+  const [mfaDisableCode, setMfaDisableCode] = useState('');
+  const [mfaBusy, setMfaBusy] = useState(false);
+
   const isSuperAdmin = adminRole === 'Super Admin';
+  const isMandatoryMfaRole = adminRole === 'Super Admin' || adminRole === 'Store Manager';
 
   const loadSecurityData = async () => {
     setIsLoading(true);
@@ -63,10 +82,10 @@ export const AdminSecurityView: React.FC<AdminSecurityViewProps> = ({
         showFeedback(`Sauvegarde chiffrée AES-256-GCM créée : ${res.backup.filename}`);
         logAuditAction('BACKUP_CREATED', `Sauvegarde chiffrée créée (${res.backup.filename})`);
       } else {
-        alert(res.error || 'Erreur lors de la sauvegarde.');
+        showFeedback(res.error || 'Erreur lors de la sauvegarde.');
       }
     } catch {
-      alert('Erreur réseau lors de la création de la sauvegarde.');
+      showFeedback('Erreur réseau lors de la création de la sauvegarde.');
     } finally {
       setIsBackingUp(false);
     }
@@ -84,12 +103,65 @@ export const AdminSecurityView: React.FC<AdminSecurityViewProps> = ({
         logAuditAction('BACKUP_RESTORED', `Base de données restaurée depuis ${filename}`);
         loadSecurityData();
       } else {
-        alert(res.error || 'Erreur lors de la restauration.');
+        showFeedback(res.error || 'Erreur lors de la restauration.');
       }
     } catch {
-      alert('Erreur réseau lors de la restauration.');
+      showFeedback('Erreur réseau lors de la restauration.');
     } finally {
       setIsRestoring(false);
+    }
+  };
+
+  const handleStartMfaSetup = async () => {
+    setMfaBusy(true);
+    const res = await authService.setupMfa();
+    setMfaBusy(false);
+    if (res.success && res.secret && res.otpauthUrl) {
+      setMfaSetupData({
+        secret: res.secret,
+        otpauthUrl: res.otpauthUrl,
+        recoveryCodes: res.recoveryCodes || []
+      });
+    } else {
+      showFeedback(res.error || 'Impossible de préparer la configuration 2FA.');
+    }
+  };
+
+  const handleConfirmMfaSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaConfirmCode.trim()) return;
+    setMfaBusy(true);
+    const res = await authService.confirmMfa(mfaConfirmCode.trim());
+    setMfaBusy(false);
+    if (res.success) {
+      setMfaSetupData(null);
+      setMfaConfirmCode('');
+      if (res.admin && onAdminUpdated) {
+        onAdminUpdated(res.admin);
+      }
+      showFeedback('Double authentification 2FA (TOTP) activée.');
+      logAuditAction('UPDATE_ADMIN', 'Activation de la double authentification 2FA (TOTP)');
+    } else {
+      showFeedback(res.error || 'Code 2FA invalide.');
+    }
+  };
+
+  const handleDisableMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaDisablePassword.trim() || !mfaDisableCode.trim()) return;
+    setMfaBusy(true);
+    const res = await authService.disableMfa(mfaDisablePassword.trim(), mfaDisableCode.trim());
+    setMfaBusy(false);
+    if (res.success) {
+      setMfaDisablePassword('');
+      setMfaDisableCode('');
+      if (currentAdmin && onAdminUpdated) {
+        onAdminUpdated({ ...currentAdmin, mfaEnabled: false });
+      }
+      showFeedback('Double authentification 2FA désactivée.');
+      logAuditAction('UPDATE_ADMIN', 'Désactivation de la double authentification 2FA');
+    } else {
+      showFeedback(res.error || 'Impossible de désactiver la 2FA.');
     }
   };
 
@@ -151,7 +223,7 @@ export const AdminSecurityView: React.FC<AdminSecurityViewProps> = ({
             <span className="font-bold text-gray-700">Hachage Mots de Passe</span>
             <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
           </div>
-          <p className="text-base font-extrabold text-emerald-900">Bcrypt Salt 10</p>
+          <p className="text-base font-extrabold text-emerald-900">PBKDF2 / Scrypt</p>
           <p className="text-[11px] text-gray-500">
             Mots de passe hachés irréversibles avec sel cryptographique fort.
           </p>
@@ -167,6 +239,121 @@ export const AdminSecurityView: React.FC<AdminSecurityViewProps> = ({
             Déconnexion automatique des sessions d'administration inactives.
           </p>
         </div>
+      </div>
+
+      {/* Two-Factor Authentication (TOTP) Management Card */}
+      <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-2xs space-y-4">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-gray-100">
+          <div>
+            <h4 className="font-bold text-sm text-gray-900 flex items-center space-x-2">
+              <Smartphone className="w-4 h-4 text-[#3f704d]" />
+              <span>Double Authentification (2FA TOTP)</span>
+            </h4>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Vérification TOTP par application d'authentification et codes de secours à usage unique.
+            </p>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+              currentAdmin?.mfaEnabled
+                ? 'bg-emerald-100 text-emerald-800'
+                : 'bg-amber-100 text-amber-800'
+            }`}
+          >
+            {currentAdmin?.mfaEnabled ? '2FA Activée' : '2FA Non activée'}
+          </span>
+        </div>
+
+        {!currentAdmin?.mfaEnabled ? (
+          <div className="space-y-3 text-xs">
+            {!mfaSetupData ? (
+              <button
+                type="button"
+                onClick={handleStartMfaSetup}
+                disabled={mfaBusy}
+                className="bg-[#3f704d] hover:bg-[#335c3f] text-white px-4 py-2 rounded-xl font-bold transition cursor-pointer disabled:opacity-50"
+              >
+                {mfaBusy ? 'Préparation...' : 'Configurer la double authentification (2FA)'}
+              </button>
+            ) : (
+              <form onSubmit={handleConfirmMfaSetup} className="space-y-3 bg-gray-50 p-4 rounded-xl border border-gray-200">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-gray-800">Clé secrète Base32 :</span>
+                  <button
+                    type="button"
+                    onClick={() => void navigator.clipboard?.writeText(mfaSetupData.secret)}
+                    className="inline-flex items-center space-x-1 text-[#3f704d] font-semibold hover:underline cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>Copier</span>
+                  </button>
+                </div>
+                <code className="block bg-white border border-gray-200 rounded-lg p-2 font-mono font-bold text-gray-900 break-all">
+                  {mfaSetupData.secret}
+                </code>
+                <div className="space-y-1">
+                  <span className="font-bold text-gray-800 block">Codes de secours (à conserver) :</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 font-mono text-[11px]">
+                    {mfaSetupData.recoveryCodes.map((rc) => (
+                      <div key={rc} className="bg-white border border-gray-200 rounded px-2 py-1 text-center font-bold">
+                        {rc}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    placeholder="Code à 6 chiffres"
+                    value={mfaConfirmCode}
+                    onChange={(e) => setMfaConfirmCode(e.target.value.replace(/[^0-9]/g, ''))}
+                    className="px-3 py-2 bg-white border border-gray-300 rounded-xl font-mono font-bold text-center"
+                  />
+                  <button
+                    type="submit"
+                    disabled={mfaBusy}
+                    className="bg-[#3f704d] hover:bg-[#335c3f] text-white px-4 py-2 rounded-xl font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Valider l'activation 2FA
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        ) : isMandatoryMfaRole ? (
+          <p className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+            La double authentification est active et obligatoire pour le rôle <strong>{adminRole}</strong>.
+          </p>
+        ) : (
+          <form onSubmit={handleDisableMfa} className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+            <input
+              type="password"
+              required
+              placeholder="Mot de passe actuel"
+              value={mfaDisablePassword}
+              onChange={(e) => setMfaDisablePassword(e.target.value)}
+              className="px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl"
+            />
+            <input
+              type="text"
+              required
+              maxLength={12}
+              placeholder="Code 2FA ou secours"
+              value={mfaDisableCode}
+              onChange={(e) => setMfaDisableCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))}
+              className="px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl font-mono"
+            />
+            <button
+              type="submit"
+              disabled={mfaBusy}
+              className="bg-red-50 hover:bg-red-100 text-red-800 border border-red-200 px-3 py-2 rounded-xl font-bold cursor-pointer disabled:opacity-50"
+            >
+              Désactiver la 2FA
+            </button>
+          </form>
+        )}
       </div>
 
       {/* Database Backups Section */}

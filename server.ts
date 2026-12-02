@@ -9,15 +9,17 @@ import jwt from 'jsonwebtoken';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import { 
-  readDatabase, 
-  writeDatabase, 
-  findAdminByIdentifier, 
-  normalizeIdentifier, 
+import {
+  readDatabase,
+  writeDatabase,
+  findAdminByIdentifier,
+  normalizeIdentifier,
   sanitizeInputString,
-  updateAdmin, 
-  addAdmin, 
-  deleteAdmin, 
+  sanitizeAdminPublic,
+  maskIdentifier,
+  updateAdmin,
+  addAdmin,
+  deleteAdmin,
   addAuditLog,
   addSecurityAlert,
   createServerSession,
@@ -27,21 +29,25 @@ import {
   checkLockout,
   recordFailedLogin,
   resetFailedLogins,
-  createMfaChallenge,
-  verifyMfaChallenge,
+  createMfaLoginChallengeNode,
+  savePendingMfaSetupNode,
+  generateTotpSecretNode,
+  buildOtpAuthUriNode,
+  verifyTotpCodeNode,
+  generateRecoveryCodesNode,
+  verifyAndConsumeRecoveryCodeNode,
+  encryptMfaSecretNode,
+  decryptMfaSecretNode,
+  isMfaRequiredForRoleNode,
   createPasswordResetToken,
   verifyAndUsePasswordResetToken,
+  purgeUserPasswordResets,
   createDatabaseBackup,
   restoreDatabaseBackup,
-  ADMIN_IDLE_TIMEOUT_MS,
-  MAX_SESSION_LIFESPAN_MS
+  MAX_SESSION_LIFESPAN_MS,
+  StoredAdminRecord
 } from './src/db/centralDb';
-import { 
-  findUserByOrQuery, 
-  registerUser, 
-  comparePassword, 
-  hashPassword 
-} from './src/db/userModel';
+import { findUserByOrQuery, registerUser, comparePassword, hashPassword } from './src/db/userModel';
 import { AdminAccount, AuditLogEntry, CustomerRequest } from './src/types';
 
 dotenv.config();
@@ -50,53 +56,90 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-// Enable trust proxy for Google Cloud Run load balancer / reverse proxy
 app.set('trust proxy', 1);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
-const JWT_SECRET = process.env.JWT_SECRET || '3communes-jwt-super-secret-key-2026';
+const RUNTIME_JWT_SECRET = crypto.randomBytes(32).toString('hex');
+const envJwtSecret = (process.env.JWT_SECRET || '').trim();
+if (isProd && envJwtSecret.length < 16) {
+  console.warn(
+    '[Security] JWT_SECRET (min 16 chars) is not set; using an ephemeral in-memory 256-bit key for this instance. Configure JWT_SECRET in production secrets for persistent sessions across restarts.'
+  );
+}
+const JWT_SECRET = envJwtSecret.length >= 16 ? envJwtSecret : RUNTIME_JWT_SECRET;
+
+function isHttpsRequest(req: Request): boolean {
+  const protoHeader = (req.headers['x-forwarded-proto'] as string) || '';
+  return req.secure || protoHeader.split(',')[0].trim() === 'https';
+}
+
+function getSessionCookieOptions(req: Request, includeMaxAge = true, maxAgeMs = MAX_SESSION_LIFESPAN_MS) {
+  const isHttps = isHttpsRequest(req);
+  const hostHeader = (req.get('host') || '').split(':')[0];
+  const isIframePreview = isHttps && hostHeader.endsWith('.run.app');
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: (isIframePreview ? 'none' : 'lax') as 'none' | 'lax',
+    ...(isIframePreview ? { partitioned: true } : {}),
+    path: '/',
+    ...(includeMaxAge ? { maxAge: maxAgeMs } : {})
+  };
+}
 
 // -----------------------------------------------------------------------------
-// 1. INFRASTRUCTURE & SECURITY HEADERS (Helmet, CSP, X-Content-Type)
+// 1. INFRASTRUCTURE & SECURITY HEADERS
 // -----------------------------------------------------------------------------
+const scriptSources = [
+  "'self'",
+  ...(isProd ? [] : ["'unsafe-inline'", "'unsafe-eval'"]),
+  'https://apis.google.com',
+  'https://maps.googleapis.com',
+  'https://*.googleapis.com',
+  'https://*.gstatic.com',
+  'https://www.google.com'
+];
+
+const connectSources = [
+  "'self'",
+  'https://open.er-api.com',
+  'https://cdn.jsdelivr.net',
+  'https://maps.googleapis.com',
+  'https://*.googleapis.com',
+  'https://*.gstatic.com',
+  'https://www.google.com',
+  ...(isProd ? [] : ['ws:', 'wss:'])
+];
+
 app.use(
   helmet({
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: [
+        scriptSrc: scriptSources,
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://*.gstatic.com'],
+        fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://*.gstatic.com', 'data:'],
+        imgSrc: [
           "'self'",
-          "'unsafe-inline'",
-          "'unsafe-eval'",
-          "https://apis.google.com",
-          "https://maps.googleapis.com",
-          "https://*.googleapis.com",
-          "https://*.gstatic.com",
-          "https://www.google.com"
+          'data:',
+          'blob:',
+          'https://images.unsplash.com',
+          'https://maps.googleapis.com',
+          'https://*.gstatic.com',
+          'https://*.googleapis.com',
+          'https://*.googleusercontent.com',
+          'https://*.ggpht.com'
         ],
-        styleSrc: [
-          "'self'",
-          "'unsafe-inline'",
-          "https://fonts.googleapis.com",
-          "https://*.gstatic.com"
-        ],
-        fontSrc: ["'self'", "https://fonts.gstatic.com", "https://*.gstatic.com", "data:"],
-        imgSrc: ["'self'", "data:", "blob:", "https://*"],
-        connectSrc: ["'self'", "https://*", "ws://*", "wss://*"],
-        workerSrc: ["'self'", "blob:"],
-        frameSrc: [
-          "'self'",
-          "https://www.google.com",
-          "https://maps.google.com",
-          "https://*.google.com"
-        ],
+        connectSrc: connectSources,
+        workerSrc: ["'self'", 'blob:'],
+        frameSrc: ["'self'", 'https://www.google.com', 'https://maps.google.com', 'https://*.google.com'],
         frameAncestors: [
           "'self'",
-          "https://*.google.com",
-          "https://*.run.app",
-          "https://aistudio.google.com",
-          "https://*.aistudio.google.com"
+          'https://*.google.com',
+          'https://*.run.app',
+          'https://aistudio.google.com',
+          'https://*.aistudio.google.com'
         ],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
@@ -105,23 +148,50 @@ app.use(
     },
     crossOriginEmbedderPolicy: false,
     crossOriginOpenerPolicy: false,
-    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    crossOriginResourcePolicy: { policy: 'same-origin' },
     dnsPrefetchControl: { allow: false },
-    frameguard: false, // Disables X-Frame-Options: SAMEORIGIN so Google AI Studio iframe can display the application
+    frameguard: false,
     hidePoweredBy: true,
-    hsts: false, // Managed by Cloud Run / reverse proxy
+    hsts: isProd ? { maxAge: 31536000, includeSubDomains: true } : false,
     noSniff: true,
     originAgentCluster: true,
     permittedCrossDomainPolicies: { permittedPolicies: 'none' },
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
-    xssFilter: true
+    xssFilter: false
   })
 );
 
-// Body Parsers with Strict Size Limits (DoS Prevention)
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+app.use(express.json({ limit: '64kb' }));
+app.use(express.urlencoded({ extended: true, limit: '64kb' }));
 app.use(cookieParser());
+
+// Strict CORS allowlist (never '*' with credentials, never arbitrary Origin reflection)
+app.use('/api/', (req: Request, res: Response, next: NextFunction) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      const originUrl = new URL(origin);
+      const reqHost = req.get('host') || '';
+      const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (originUrl.host === reqHost || allowedOrigins.includes(originUrl.origin)) {
+        res.setHeader('Access-Control-Allow-Origin', originUrl.origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+      }
+      res.setHeader('Vary', 'Origin');
+    } catch {
+      // Ignore malformed origin
+    }
+  }
+  if (req.method === 'OPTIONS') {
+    return res.status(204).end();
+  }
+  next();
+});
 
 // -----------------------------------------------------------------------------
 // 2. RATE LIMITING & BOT MITIGATION
@@ -132,7 +202,6 @@ const rateLimitValidateOptions = {
   trustProxy: false
 };
 
-// Global API Limiter: 300 requests per minute
 const globalApiLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 300,
@@ -143,65 +212,83 @@ const globalApiLimiter = rateLimit({
 });
 app.use('/api/', globalApiLimiter);
 
-// Sensitive Auth Endpoints Limiter: 100 requests per 15 minutes
 const authRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 100,
   standardHeaders: true,
   legacyHeaders: false,
   validate: rateLimitValidateOptions,
-  message: { error: 'Trop de tentatives d\'authentification. Veuillez patienter quelques minutes.' }
+  message: { error: "Trop de tentatives d'authentification. Veuillez patienter quelques minutes." }
 });
 app.use('/api/auth/login', authRateLimiter);
+app.use('/api/auth/bootstrap-admin', authRateLimiter);
 app.use('/api/auth/register', authRateLimiter);
 app.use('/api/auth/forgot-password', authRateLimiter);
 app.use('/api/auth/reset-password', authRateLimiter);
+app.use('/api/auth/mfa-verify', authRateLimiter);
 
-// File Upload Limiter: 50 uploads per 15 minutes
+const crmRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: rateLimitValidateOptions,
+  message: { error: 'Trop de demandes envoyées depuis cette adresse IP. Veuillez patienter quelques minutes.' }
+});
+
 const uploadRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 50,
   standardHeaders: true,
   legacyHeaders: false,
   validate: rateLimitValidateOptions,
-  message: { error: 'Limite d\'envoi de fichiers atteinte. Réessayez plus tard.' }
+  message: { error: "Limite d'envoi de fichiers atteinte. Réessayez plus tard." }
 });
 
 // -----------------------------------------------------------------------------
-// 3. CSRF & INJECTION MITIGATION MIDDLEWARE
+// 3. CSRF & ORIGIN VALIDATION MIDDLEWARE
 // -----------------------------------------------------------------------------
 app.use('/api/', (req: Request, res: Response, next: NextFunction) => {
   const mutatingMethods = ['POST', 'PUT', 'DELETE', 'PATCH'];
   if (mutatingMethods.includes(req.method)) {
-    // Exempt public auth endpoints from strict same-origin check to support cross-device mobile/PC login
-    if (
-      req.path.startsWith('/auth/login') ||
-      req.path.startsWith('/auth/register') ||
-      req.path.startsWith('/auth/forgot-password') ||
-      req.path.startsWith('/auth/reset-password') ||
-      req.path.startsWith('/auth/mfa-verify')
-    ) {
-      return next();
-    }
-
     const origin = req.headers.origin;
-    const host = req.headers.host;
+    const expectedHost = (req.get('host') || '').trim();
+    const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
 
-    // Check Origin header if present
-    if (origin && host) {
+    if (origin && expectedHost) {
       try {
         const originUrl = new URL(origin);
-        if (originUrl.host !== host && !origin.includes('run.app')) {
+        if (originUrl.host !== expectedHost && !allowedOrigins.includes(originUrl.origin)) {
           addSecurityAlert({
             severity: 'high',
             type: 'CSRF_ORIGIN_MISMATCH',
-            message: `Tentative CSRF bloquée : Origin (${origin}) ne correspond pas à Host (${host})`,
+            message: `Tentative CSRF bloquée : Origin (${originUrl.host}) ne correspond pas à Host (${expectedHost})`,
             ip: req.ip
           });
           return res.status(403).json({ error: 'Échec de la validation de sécurité CSRF.' });
         }
       } catch {
         return res.status(403).json({ error: 'Origine de requête non valide.' });
+      }
+    }
+
+    const isPublicEndpoint =
+      req.path.startsWith('/auth/login') ||
+      req.path.startsWith('/auth/bootstrap-admin') ||
+      req.path.startsWith('/auth/register') ||
+      req.path.startsWith('/auth/forgot-password') ||
+      req.path.startsWith('/auth/reset-password') ||
+      req.path.startsWith('/auth/mfa-verify') ||
+      req.path === '/crm/requests';
+
+    if (!isPublicEndpoint && req.cookies?.['session_token'] && !origin) {
+      const hasCustomHeader = req.headers['x-requested-with'] === 'XMLHttpRequest';
+      const hasBearer = typeof req.headers['authorization'] === 'string' && req.headers['authorization'].startsWith('Bearer ');
+      if (!hasCustomHeader && !hasBearer) {
+        return res.status(403).json({ error: 'En-tête de protection CSRF manquant.' });
       }
     }
   }
@@ -218,79 +305,90 @@ export interface AuthenticatedUser {
   role: string;
   name: string;
   sessionId: string;
+  scope: 'full' | 'mfa_setup';
+  mfaEnabled: boolean;
 }
 
 export interface AuthRequest extends Request {
   user?: AuthenticatedUser;
 }
 
-/**
- * Validates HttpOnly session cookie or Authorization header against active server-managed sessions
- */
-export const authenticateSession = (req: AuthRequest, res: Response, next: NextFunction) => {
-  // 1. Read token from HttpOnly cookie (preferred) or Authorization Bearer header
-  let token = req.cookies['session_token'];
-  if (!token) {
-    const authHeader = req.headers['authorization'];
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      token = authHeader.split(' ')[1];
-    }
-  }
-
-  if (!token) {
-    return res.status(401).json({ error: 'Session non authentifiée. Veuillez vous connecter.' });
-  }
-
-  try {
-    const decoded = jwt.verify(token, JWT_SECRET) as {
-      id: string;
-      username: string;
-      email: string;
-      role: string;
-      name: string;
-      sessionId: string;
-    };
-
-    if (!decoded || !decoded.sessionId) {
-      res.clearCookie('session_token', { httpOnly: true, sameSite: 'lax', path: '/' });
-      return res.status(401).json({ error: 'Session invalide ou corrompue.' });
+function createAuthMiddleware(allowMfaSetupScope = false) {
+  return (req: AuthRequest, res: Response, next: NextFunction) => {
+    let token = req.cookies['session_token'];
+    if (!token) {
+      const authHeader = req.headers['authorization'];
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        token = authHeader.split(' ')[1];
+      }
     }
 
-    // 2. Validate against central database server session store (revocation & idle timeout check)
-    const session = getSession(decoded.sessionId);
-    if (!session || !session.isValid) {
-      res.clearCookie('session_token', { httpOnly: true, sameSite: 'lax', path: '/' });
-      return res.status(401).json({ error: 'Session expirée ou révoquée. Veuillez vous reconnecter.' });
+    if (!token) {
+      return res.status(401).json({ error: 'Session non authentifiée. Veuillez vous connecter.' });
     }
 
-    // 3. Verify user account status
-    const db = readDatabase();
-    const admin = db.admins.find((a) => a.id === session.userId);
-    if (!admin || admin.status === 'suspended') {
-      invalidateSession(session.sessionId);
-      res.clearCookie('session_token', { httpOnly: true, sameSite: 'lax', path: '/' });
-      return res.status(403).json({ error: 'Ce compte est suspendu ou n\'existe plus.' });
+    try {
+      const decoded = jwt.verify(token, JWT_SECRET) as {
+        id: string;
+        sessionId: string;
+        scope?: 'full' | 'mfa_setup';
+      };
+
+      if (!decoded || !decoded.sessionId) {
+        res.clearCookie('session_token', getSessionCookieOptions(req, false));
+        return res.status(401).json({ error: 'Session invalide ou corrompue.' });
+      }
+
+      const session = getSession(decoded.sessionId);
+      if (!session || !session.isValid) {
+        res.clearCookie('session_token', getSessionCookieOptions(req, false));
+        return res.status(401).json({ error: 'Session expirée ou révoquée. Veuillez vous reconnecter.' });
+      }
+
+      const db = readDatabase();
+      const admin = db.admins.find((a) => a.id === session.userId);
+      if (!admin || admin.status === 'suspended') {
+        invalidateSession(session.sessionId);
+        res.clearCookie('session_token', getSessionCookieOptions(req, false));
+        return res.status(403).json({ error: "Ce compte est suspendu ou n'existe plus." });
+      }
+
+      const mfaEnabled = Boolean(admin.mfaEnabled && admin.mfaSecretEnc);
+      const mfaRequired = isMfaRequiredForRoleNode(admin.role);
+      const effectiveScope: 'full' | 'mfa_setup' =
+        session.scope === 'mfa_setup' || decoded.scope === 'mfa_setup' || (mfaRequired && !mfaEnabled)
+          ? 'mfa_setup'
+          : 'full';
+
+      if (effectiveScope === 'mfa_setup' && !allowMfaSetupScope) {
+        return res.status(403).json({
+          error: "Authentification à deux facteurs (2FA) requise pour ce rôle. Veuillez configurer votre 2FA d'abord.",
+          mfaSetupRequired: true
+        });
+      }
+
+      req.user = {
+        id: admin.id,
+        username: admin.username,
+        email: admin.email,
+        role: admin.role,
+        name: admin.name,
+        sessionId: session.sessionId,
+        scope: effectiveScope,
+        mfaEnabled
+      };
+
+      next();
+    } catch {
+      res.clearCookie('session_token', getSessionCookieOptions(req, false));
+      return res.status(401).json({ error: 'Session expirée. Veuillez vous reconnecter.' });
     }
+  };
+}
 
-    req.user = {
-      id: admin.id,
-      username: admin.username,
-      email: admin.email,
-      role: admin.role,
-      name: admin.name,
-      sessionId: session.sessionId
-    };
+export const authenticateSession = createAuthMiddleware(false);
+export const authenticateAllowMfaSetup = createAuthMiddleware(true);
 
-    next();
-  } catch (err) {
-    res.clearCookie('session_token', { httpOnly: true, sameSite: 'lax', path: '/' });
-    return res.status(401).json({ error: 'Session expirée. Veuillez vous reconnecter.' });
-  }
-};
-
-/**
- * Strict RBAC middleware
- */
 export const requireRole = (...allowedRoles: string[]) => {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
@@ -301,12 +399,12 @@ export const requireRole = (...allowedRoles: string[]) => {
       addSecurityAlert({
         severity: 'medium',
         type: 'UNAUTHORIZED_PRIVILEGE_ATTEMPT',
-        message: `Accès refusé pour @${req.user.username} (Rôle: ${req.user.role}) vers ressource réservée (${allowedRoles.join(', ')})`,
+        message: `Accès refusé pour @${req.user.username} (Rôle: ${req.user.role})`,
         userId: req.user.id,
         ip: req.ip
       });
-      return res.status(403).json({ 
-        error: `Accès interdit : cette action nécessite l'un des rôles suivants : ${allowedRoles.join(', ')}.` 
+      return res.status(403).json({
+        error: `Accès interdit : cette action nécessite l'un des rôles suivants : ${allowedRoles.join(', ')}.`
       });
     }
 
@@ -315,21 +413,11 @@ export const requireRole = (...allowedRoles: string[]) => {
 };
 
 // -----------------------------------------------------------------------------
-// 5. CENTRAL AUTHENTICATION & LOGIN FLOWS
+// 5. CENTRAL AUTHENTICATION, TOTP MFA & PASSWORD RECOVERY
 // -----------------------------------------------------------------------------
-
-/**
- * POST /api/auth/login
- * - Normalizes input (trims, handles mobile keyboards)
- * - Checks IP & Identifier lockout (5 attempts / 15 min)
- * - Verifies bcrypt password hash
- * - Regenerates server session ID
- * - Sets secure HttpOnly, SameSite=Lax cookie
- * - Enforces MFA challenge for administrative roles
- */
 app.post('/api/auth/login', async (req: Request, res: Response) => {
   try {
-    const { identifier, password, isQuickLogin } = req.body;
+    const { identifier, password, mfaCode, mfaChallengeToken } = req.body;
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
 
     if (!identifier) {
@@ -339,91 +427,87 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
     const sanitizedIdentifier = normalizeIdentifier(identifier);
     const trimmedPass = (password || '').trim();
 
-    // 1. Brute-Force Lockout Check
     const lockout = checkLockout(sanitizedIdentifier, clientIp);
     if (lockout.isLocked) {
       const minutes = Math.ceil(lockout.remainingSeconds / 60);
-      return res.status(429).json({ 
-        error: `Compte temporairement verrouillé suite à 5 tentatives échouées. Réessayez dans ${minutes} minute(s).` 
+      res.setHeader('Retry-After', String(lockout.remainingSeconds));
+      return res.status(429).json({
+        error: `Trop de tentatives échouées. Veuillez patienter ${minutes} minute(s).`
       });
     }
 
-    // 2. Query Central Database using $or logic
-    const matchedAdmin = findUserByOrQuery(sanitizedIdentifier);
-
-    if (!matchedAdmin) {
+    const matchedAdmin = findUserByOrQuery(sanitizedIdentifier) as StoredAdminRecord | null;
+    if (!matchedAdmin || matchedAdmin.status === 'suspended') {
       recordFailedLogin(sanitizedIdentifier, clientIp);
-      return res.status(401).json({ 
-        error: 'Identifiant ou mot de passe incorrect. Vérifiez vos accès.' 
+      return res.status(401).json({
+        error: 'Identifiant ou mot de passe incorrect.'
       });
     }
 
-    if (matchedAdmin.status === 'suspended') {
-      return res.status(403).json({ 
-        error: `Ce compte (@${matchedAdmin.username}) a été suspendu par l'administration.` 
-      });
-    }
-
-    // 3. Password Verification with bcrypt
     const isAuthorized = await comparePassword(trimmedPass, matchedAdmin.password);
-
     if (!isAuthorized) {
       const failed = recordFailedLogin(sanitizedIdentifier, clientIp);
-      const remaining = Math.max(0, 5 - failed.attemptsCount);
-      const msg = failed.isNowLocked
-        ? 'Compte temporairement verrouillé pour 15 minutes suite à 5 tentatives infructueuses.'
-        : `Mot de passe incorrect pour @${matchedAdmin.username}. (${remaining} essai(s) restant(s))`;
-      return res.status(401).json({ error: msg });
+      if (failed.isNowLocked) {
+        res.setHeader('Retry-After', String(15 * 60));
+        return res.status(429).json({ error: 'Trop de tentatives infructueuses. Veuillez patienter 15 minutes.' });
+      }
+      if (failed.backoffSeconds > 0) {
+        res.setHeader('Retry-After', String(failed.backoffSeconds));
+      }
+      return res.status(401).json({ error: 'Identifiant ou mot de passe incorrect.' });
     }
 
-    // Successful password validation -> Reset failed attempts
     resetFailedLogins(sanitizedIdentifier, clientIp);
 
-    // If password was plain or unhashed, automatically upgrade to bcrypt
-    if (trimmedPass.length >= 4 && !matchedAdmin.password.startsWith('$2')) {
-      const newHash = await hashPassword(trimmedPass);
-      updateAdmin(matchedAdmin.id, { password: newHash });
-      matchedAdmin.password = newHash;
-    }
+    const mfaEnabled = Boolean(matchedAdmin.mfaEnabled && matchedAdmin.mfaSecretEnc);
+    const mfaRequired = isMfaRequiredForRoleNode(matchedAdmin.role);
 
-    // 4. Multi-Factor Authentication (MFA)
-    // Only require MFA if explicitly requested via enforceMfa flag (allowing smooth, direct password authentication)
-    if (req.body.enforceMfa === true && req.body.mfaCode === undefined && !isQuickLogin) {
-      const { challengeToken, code } = createMfaChallenge(matchedAdmin.id);
-      
-      // Record audit log entry with single-use verification code for store manager/admin access
-      const nowIso = new Date().toISOString();
-      const auditEntry: AuditLogEntry = {
-        id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
-        timestamp: nowIso,
-        formattedTime: new Date().toLocaleString('fr-FR'),
-        adminId: matchedAdmin.id,
-        adminUsername: matchedAdmin.username,
-        adminName: matchedAdmin.name,
-        adminRole: matchedAdmin.role,
-        action: 'LOGIN',
-        summary: `Défi MFA généré pour @${matchedAdmin.username} (Code : ${code})`,
-        details: `IP : ${clientIp}`
-      };
-      addAuditLog(auditEntry);
+    if (mfaEnabled) {
+      if (mfaChallengeToken && mfaCode) {
+        const db = readDatabase();
+        const ch = db.mfaChallenges.find((c) => c.challengeToken === mfaChallengeToken);
+        if (!ch || ch.userId !== matchedAdmin.id || (ch.ipAddress && ch.ipAddress !== clientIp) || Date.now() > ch.expiresAt) {
+          return res.status(401).json({ error: 'Défi MFA invalide ou expiré.' });
+        }
+        if (ch.attempts >= 5) {
+          db.mfaChallenges = db.mfaChallenges.filter((c) => c.challengeToken !== mfaChallengeToken);
+          writeDatabase(db);
+          return res.status(429).json({ error: "Nombre maximal d'essais MFA dépassé." });
+        }
+        ch.attempts += 1;
+        writeDatabase(db);
 
-      return res.json({
-        requireMfa: true,
-        mfaChallengeToken: challengeToken,
-        message: 'Code de sécurité MFA à 6 chiffres généré.',
-        debugCode: code
-      });
-    }
-
-    // If MFA code was provided, verify it
-    if (req.body.mfaChallengeToken && req.body.mfaCode) {
-      const mfaResult = verifyMfaChallenge(req.body.mfaChallengeToken, req.body.mfaCode);
-      if (!mfaResult.success) {
-        return res.status(401).json({ error: mfaResult.error || 'Code MFA invalide.' });
+        const totpSecret = decryptMfaSecretNode(matchedAdmin.mfaSecretEnc!, matchedAdmin.id);
+        const totpRes = verifyTotpCodeNode(totpSecret, mfaCode, matchedAdmin.mfaLastUsedStep);
+        let verified = totpRes.valid;
+        if (totpRes.valid && typeof totpRes.matchedStep === 'number') {
+          updateAdmin(matchedAdmin.id, { mfaLastUsedStep: totpRes.matchedStep });
+        } else {
+          const recRes = verifyAndConsumeRecoveryCodeNode(mfaCode, matchedAdmin.mfaRecoveryHashes);
+          if (recRes.valid) {
+            verified = true;
+            updateAdmin(matchedAdmin.id, { mfaRecoveryHashes: recRes.remainingHashes || [] });
+          }
+        }
+        if (!verified) {
+          return res.status(401).json({ error: 'Code MFA ou code de secours incorrect.' });
+        }
+        const postDb = readDatabase();
+        postDb.mfaChallenges = postDb.mfaChallenges.filter((c) => c.challengeToken !== mfaChallengeToken);
+        writeDatabase(postDb);
+      } else {
+        const challengeToken = createMfaLoginChallengeNode(matchedAdmin.id, clientIp);
+        return res.json({
+          requireMfa: true,
+          mfaChallengeToken: challengeToken,
+          message: "Code d'authentification 2FA (application TOTP ou code de secours) requis."
+        });
       }
     }
 
-    // 5. Create Server-Managed Session & Regenerate Session ID
+    const scope: 'full' | 'mfa_setup' = mfaRequired && !mfaEnabled ? 'mfa_setup' : 'full';
+    const ttlMs = scope === 'mfa_setup' ? 15 * 60 * 1000 : MAX_SESSION_LIFESPAN_MS;
+
     const newSession = createServerSession({
       userId: matchedAdmin.id,
       username: matchedAdmin.username,
@@ -431,14 +515,15 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       name: matchedAdmin.name,
       role: matchedAdmin.role,
       ipAddress: clientIp,
-      userAgent: req.headers['user-agent']
+      userAgent: req.headers['user-agent'],
+      mfaVerified: mfaEnabled,
+      scope,
+      ttlMs
     });
 
-    // Update lastLoginAt
     const nowIso = new Date().toISOString();
     updateAdmin(matchedAdmin.id, { lastLoginAt: nowIso });
 
-    // 6. Sign JWT Session Token
     const token = jwt.sign(
       {
         id: matchedAdmin.id,
@@ -446,22 +531,15 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
         email: matchedAdmin.email,
         name: matchedAdmin.name,
         role: matchedAdmin.role,
-        sessionId: newSession.sessionId
+        sessionId: newSession.sessionId,
+        scope
       },
       JWT_SECRET,
-      { expiresIn: '24h' }
+      { expiresIn: Math.floor(ttlMs / 1000) }
     );
 
-    // 7. Set Secure HttpOnly, SameSite=Lax Cookie
-    res.cookie('session_token', token, {
-      httpOnly: true,
-      secure: isProd,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: MAX_SESSION_LIFESPAN_MS
-    });
+    res.cookie('session_token', token, getSessionCookieOptions(req, true, ttlMs));
 
-    // Audit log
     addAuditLog({
       id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
       timestamp: nowIso,
@@ -471,15 +549,18 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       adminName: matchedAdmin.name,
       adminRole: matchedAdmin.role,
       action: 'LOGIN',
-      summary: `Connexion sécurisée réussie (@${matchedAdmin.username})`,
-      details: `Rôle : ${matchedAdmin.role} • IP : ${clientIp}`
+      summary:
+        scope === 'mfa_setup'
+          ? `Connexion partielle en attente d'activation 2FA (@${matchedAdmin.username})`
+          : `Connexion sécurisée réussie (@${matchedAdmin.username})`,
+      details: `Rôle : ${matchedAdmin.role} • 2FA : ${mfaEnabled ? 'Vérifiée' : 'À configurer'}`
     });
 
-    const { password: _, ...safeAdmin } = matchedAdmin;
     return res.json({
       success: true,
-      token, // Also return for legacy clients while HttpOnly cookie governs browser persistence
-      admin: safeAdmin,
+      token,
+      mfaSetupRequired: scope === 'mfa_setup',
+      admin: { ...sanitizeAdminPublic(matchedAdmin), lastLoginAt: nowIso },
       role: matchedAdmin.role
     });
   } catch (error) {
@@ -488,31 +569,58 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
   }
 });
 
-/**
- * POST /api/auth/mfa-verify
- * Dedicated verification endpoint for 2FA challenge codes
- */
 app.post('/api/auth/mfa-verify', async (req: Request, res: Response) => {
   try {
     const { challengeToken, code } = req.body;
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
 
     if (!challengeToken || !code) {
-      return res.status(400).json({ error: 'Jeton de défi et code MFA requis.' });
-    }
-
-    const result = verifyMfaChallenge(challengeToken, code);
-    if (!result.success || !result.userId) {
-      return res.status(401).json({ error: result.error || 'Code MFA incorrect.' });
+      return res.status(400).json({ error: 'Jeton de défi et code 2FA requis.' });
     }
 
     const db = readDatabase();
-    const user = db.admins.find((a) => a.id === result.userId);
-    if (!user || user.status === 'suspended') {
-      return res.status(403).json({ error: 'Compte introuvable ou suspendu.' });
+    const ch = db.mfaChallenges.find((c) => c.challengeToken === challengeToken);
+    if (!ch || (ch.ipAddress && ch.ipAddress !== clientIp) || Date.now() > ch.expiresAt) {
+      return res.status(401).json({ error: 'Défi MFA invalide ou expiré.' });
+    }
+    if (ch.attempts >= 5) {
+      db.mfaChallenges = db.mfaChallenges.filter((c) => c.challengeToken !== challengeToken);
+      writeDatabase(db);
+      return res.status(429).json({ error: "Nombre maximal d'essais MFA dépassé." });
     }
 
-    // Create session
+    ch.attempts += 1;
+    writeDatabase(db);
+
+    const user = db.admins.find((a) => a.id === ch.userId);
+    if (!user || user.status === 'suspended' || !user.mfaEnabled || !user.mfaSecretEnc) {
+      return res.status(403).json({ error: 'Compte invalide ou MFA non active.' });
+    }
+
+    const totpSecret = decryptMfaSecretNode(user.mfaSecretEnc, user.id);
+    const totpRes = verifyTotpCodeNode(totpSecret, code, user.mfaLastUsedStep);
+    let verified = totpRes.valid;
+    let usedRecovery = false;
+    if (totpRes.valid && typeof totpRes.matchedStep === 'number') {
+      updateAdmin(user.id, { mfaLastUsedStep: totpRes.matchedStep });
+    } else {
+      const recRes = verifyAndConsumeRecoveryCodeNode(code, user.mfaRecoveryHashes);
+      if (recRes.valid) {
+        verified = true;
+        usedRecovery = true;
+        updateAdmin(user.id, { mfaRecoveryHashes: recRes.remainingHashes || [] });
+      }
+    }
+
+    if (!verified) {
+      return res.status(401).json({ error: 'Code 2FA ou code de secours incorrect.' });
+    }
+
+    const latestDb = readDatabase();
+    latestDb.mfaChallenges = latestDb.mfaChallenges.filter((c) => c.challengeToken !== challengeToken);
+    writeDatabase(latestDb);
+
+    const nowIso = new Date().toISOString();
     const newSession = createServerSession({
       userId: user.id,
       username: user.username,
@@ -520,8 +628,11 @@ app.post('/api/auth/mfa-verify', async (req: Request, res: Response) => {
       name: user.name,
       role: user.role,
       ipAddress: clientIp,
-      userAgent: req.headers['user-agent']
+      userAgent: req.headers['user-agent'],
+      mfaVerified: true,
+      scope: 'full'
     });
+    updateAdmin(user.id, { lastLoginAt: nowIso });
 
     const token = jwt.sign(
       {
@@ -530,38 +641,196 @@ app.post('/api/auth/mfa-verify', async (req: Request, res: Response) => {
         email: user.email,
         name: user.name,
         role: user.role,
-        sessionId: newSession.sessionId
+        sessionId: newSession.sessionId,
+        scope: 'full'
       },
       JWT_SECRET,
       { expiresIn: '24h' }
     );
 
-    res.cookie('session_token', token, {
-      httpOnly: true,
-      secure: isProd,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: MAX_SESSION_LIFESPAN_MS
+    res.cookie('session_token', token, getSessionCookieOptions(req, true));
+
+    addAuditLog({
+      id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
+      timestamp: nowIso,
+      formattedTime: new Date().toLocaleString('fr-FR'),
+      adminId: user.id,
+      adminUsername: user.username,
+      adminName: user.name,
+      adminRole: user.role,
+      action: 'LOGIN',
+      summary: `Connexion 2FA validée pour @${user.username}`,
+      details: usedRecovery ? 'Validation via code de secours à usage unique' : 'Validation via code TOTP'
     });
 
-    const { password: _, ...safeUser } = user;
     return res.json({
       success: true,
       token,
-      admin: safeUser,
+      admin: { ...sanitizeAdminPublic(user), lastLoginAt: nowIso },
       role: user.role
     });
-  } catch (error) {
+  } catch {
     return res.status(500).json({ error: 'Erreur lors de la validation MFA.' });
   }
 });
 
-/**
- * GET /api/auth/verify
- * Validates active session from HttpOnly cookie or Bearer token
- * Guarantees login persistence across page refresh and navigation
- */
-app.get('/api/auth/verify', authenticateSession, (req: AuthRequest, res: Response) => {
+app.post('/api/auth/mfa/setup', authenticateAllowMfaSetup, (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    const secret = generateTotpSecretNode();
+    const { plainCodes, hashedCodes } = generateRecoveryCodesNode(8);
+    const pendingEnc = encryptMfaSecretNode(secret, `${user.id}:pending`);
+
+    savePendingMfaSetupNode(
+      user.sessionId,
+      user.id,
+      JSON.stringify({ pendingEnc, hashedCodes }),
+      req.ip
+    );
+
+    const otpauthUrl = buildOtpAuthUriNode(`${user.username} (${user.email})`, secret);
+    return res.json({
+      success: true,
+      secret,
+      otpauthUrl,
+      recoveryCodes: plainCodes
+    });
+  } catch {
+    return res.status(500).json({ error: 'Erreur lors de la configuration 2FA.' });
+  }
+});
+
+app.post('/api/auth/mfa/confirm', authenticateAllowMfaSetup, (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    const { code } = req.body as { code?: string };
+    const setupKey = `setup:${user.sessionId}`;
+    const db = readDatabase();
+    const pending = db.mfaChallenges.find((c) => c.challengeToken === setupKey && c.userId === user.id);
+
+    if (!pending || Date.now() > pending.expiresAt) {
+      return res.status(400).json({ error: 'Session de configuration 2FA expirée. Veuillez recommencer.' });
+    }
+    if (pending.attempts >= 5) {
+      db.mfaChallenges = db.mfaChallenges.filter((c) => c.challengeToken !== setupKey);
+      writeDatabase(db);
+      return res.status(429).json({ error: 'Trop de codes erronés. Relancez la configuration 2FA.' });
+    }
+    pending.attempts += 1;
+    writeDatabase(db);
+
+    const { pendingEnc, hashedCodes } = JSON.parse(pending.codeHash) as {
+      pendingEnc: string;
+      hashedCodes: string[];
+    };
+    const secret = decryptMfaSecretNode(pendingEnc, `${user.id}:pending`);
+    const totpRes = verifyTotpCodeNode(secret, code || '', -1);
+    if (!totpRes.valid) {
+      return res.status(400).json({ error: 'Code à 6 chiffres incorrect. Vérifiez votre application.' });
+    }
+
+    const finalEnc = encryptMfaSecretNode(secret, user.id);
+    updateAdmin(user.id, {
+      mfaEnabled: true,
+      mfaSecretEnc: finalEnc,
+      mfaRecoveryHashes: hashedCodes,
+      mfaLastUsedStep: totpRes.matchedStep ?? 0
+    });
+
+    const postDb = readDatabase();
+    postDb.mfaChallenges = postDb.mfaChallenges.filter((c) => c.challengeToken !== setupKey);
+    writeDatabase(postDb);
+
+    invalidateSession(user.sessionId);
+    const newSession = createServerSession({
+      userId: user.id,
+      username: user.username,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      mfaVerified: true,
+      scope: 'full'
+    });
+
+    const newToken = jwt.sign(
+      {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        sessionId: newSession.sessionId,
+        scope: 'full'
+      },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    res.cookie('session_token', newToken, getSessionCookieOptions(req, true));
+
+    const updated = readDatabase().admins.find((a) => a.id === user.id);
+    addAuditLog({
+      id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
+      timestamp: new Date().toISOString(),
+      formattedTime: new Date().toLocaleString('fr-FR'),
+      adminId: user.id,
+      adminUsername: user.username,
+      adminName: user.name,
+      adminRole: user.role as AdminAccount['role'],
+      action: 'UPDATE_ADMIN',
+      summary: `Double authentification 2FA (TOTP) activée pour @${user.username}`
+    });
+
+    return res.json({
+      success: true,
+      token: newToken,
+      admin: updated ? sanitizeAdminPublic(updated) : undefined,
+      message: 'Double authentification 2FA activée avec succès.'
+    });
+  } catch {
+    return res.status(500).json({ error: "Erreur lors de l'activation 2FA." });
+  }
+});
+
+app.post('/api/auth/mfa/disable', authenticateSession, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    if (isMfaRequiredForRoleNode(user.role)) {
+      return res.status(403).json({
+        error: 'La double authentification est obligatoire pour ce rôle et ne peut pas être désactivée.'
+      });
+    }
+    const { currentPassword, code } = req.body as { currentPassword?: string; code?: string };
+    if (!currentPassword || !code) {
+      return res.status(400).json({ error: 'Mot de passe actuel et code 2FA requis.' });
+    }
+    const db = readDatabase();
+    const adm = db.admins.find((a) => a.id === user.id);
+    if (!adm || !adm.mfaEnabled || !adm.mfaSecretEnc) {
+      return res.status(400).json({ error: 'MFA non activée.' });
+    }
+    const passOk = await comparePassword(currentPassword.trim(), adm.password);
+    if (!passOk) {
+      return res.status(401).json({ error: 'Mot de passe actuel incorrect.' });
+    }
+    const secret = decryptMfaSecretNode(adm.mfaSecretEnc, adm.id);
+    let codeOk = verifyTotpCodeNode(secret, code, adm.mfaLastUsedStep).valid;
+    if (!codeOk) {
+      codeOk = verifyAndConsumeRecoveryCodeNode(code, adm.mfaRecoveryHashes).valid;
+    }
+    if (!codeOk) {
+      return res.status(401).json({ error: 'Code 2FA incorrect.' });
+    }
+    updateAdmin(adm.id, { mfaEnabled: false, mfaSecretEnc: null, mfaRecoveryHashes: [] });
+    return res.json({ success: true, message: 'Double authentification désactivée.' });
+  } catch {
+    return res.status(500).json({ error: 'Erreur lors de la désactivation 2FA.' });
+  }
+});
+
+app.get('/api/auth/verify', authenticateAllowMfaSetup, (req: AuthRequest, res: Response) => {
   try {
     const db = readDatabase();
     const admin = db.admins.find((a) => a.id === req.user?.id);
@@ -570,10 +839,10 @@ app.get('/api/auth/verify', authenticateSession, (req: AuthRequest, res: Respons
       return res.status(401).json({ valid: false, error: 'Compte introuvable ou suspendu.' });
     }
 
-    const { password: _, ...safeAdmin } = admin;
-    return res.json({ 
-      valid: true, 
-      admin: safeAdmin,
+    return res.json({
+      valid: true,
+      mfaSetupRequired: req.user?.scope === 'mfa_setup',
+      admin: sanitizeAdminPublic(admin),
       role: admin.role,
       sessionId: req.user?.sessionId
     });
@@ -582,63 +851,73 @@ app.get('/api/auth/verify', authenticateSession, (req: AuthRequest, res: Respons
   }
 });
 
-/**
- * POST /api/auth/logout
- * Invalidates server session and clears HttpOnly cookie
- */
 app.post('/api/auth/logout', (req: AuthRequest, res: Response) => {
   try {
-    const token = req.cookies['session_token'];
+    let token = req.cookies?.['session_token'];
+    if (!token) {
+      const authHeader = req.headers['authorization'];
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        token = authHeader.slice(7).trim();
+      }
+    }
     if (token) {
       try {
-        const decoded = jwt.verify(token, JWT_SECRET) as { sessionId?: string; username?: string };
+        const decoded = jwt.verify(token, JWT_SECRET) as { sessionId?: string };
         if (decoded?.sessionId) {
           invalidateSession(decoded.sessionId);
         }
       } catch {}
     }
 
-    res.clearCookie('session_token', { 
-      httpOnly: true, 
-      secure: isProd, 
-      sameSite: 'lax', 
-      path: '/' 
-    });
-
+    res.clearCookie('session_token', getSessionCookieOptions(req, false));
     return res.json({ success: true, message: 'Déconnexion réussie.' });
-  } catch (error) {
+  } catch {
     return res.status(500).json({ error: 'Erreur lors de la déconnexion.' });
   }
 });
 
-/**
- * POST /api/auth/register
- * Public registration: ALWAYS assigns standard user/staff permissions (prevents privilege escalation)
- */
-app.post('/api/auth/register', async (req: Request, res: Response) => {
+app.get('/api/auth/setup-status', (_req: Request, res: Response) => {
   try {
-    const { identifier, password, name } = req.body;
+    const db = readDatabase();
+    const hasEnvPass = Boolean((process.env.ADMIN_INITIAL_PASSWORD || '').trim());
+    return res.json({ needsSetup: db.admins.length === 0 && !hasEnvPass });
+  } catch {
+    return res.status(500).json({ needsSetup: false });
+  }
+});
 
-    if (!identifier || !password) {
-      return res.status(400).json({ error: 'Veuillez saisir votre identifiant et mot de passe.' });
+app.post('/api/auth/bootstrap-admin', async (req: Request, res: Response) => {
+  try {
+    const db = readDatabase();
+    const hasEnvPass = Boolean((process.env.ADMIN_INITIAL_PASSWORD || '').trim());
+    if (db.admins.length > 0 || hasEnvPass) {
+      return res.status(403).json({
+        error: "L'administration est déjà initialisée. Veuillez vous connecter."
+      });
     }
 
-    // Public registration cannot self-assign Super Admin or Store Manager
+    const { identifier, password, name } = req.body;
+    if (!identifier || !password) {
+      return res.status(400).json({ error: 'Veuillez saisir un identifiant et un mot de passe (min. 8 caractères).' });
+    }
+
     const result = await registerUser({
       identifier,
       password,
       name,
-      isInternalAdminCreation: false
+      isBootstrap: true
     });
 
     if (result.error || !result.user) {
-      return res.status(400).json({ error: result.error || 'Erreur lors de la création du compte.' });
+      return res.status(400).json({ error: result.error || "Erreur lors de l'initialisation." });
     }
 
     const newUser = result.user;
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const mfaRequired = isMfaRequiredForRoleNode(newUser.role);
+    const scope: 'full' | 'mfa_setup' = mfaRequired ? 'mfa_setup' : 'full';
+    const ttlMs = scope === 'mfa_setup' ? 15 * 60 * 1000 : MAX_SESSION_LIFESPAN_MS;
 
-    // Create session
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
     const session = createServerSession({
       userId: newUser.id,
       username: newUser.username,
@@ -646,7 +925,10 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
       name: newUser.name,
       role: newUser.role,
       ipAddress: clientIp,
-      userAgent: req.headers['user-agent']
+      userAgent: req.headers['user-agent'],
+      mfaVerified: false,
+      scope,
+      ttlMs
     });
 
     const token = jwt.sign(
@@ -656,19 +938,14 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
         email: newUser.email,
         name: newUser.name,
         role: newUser.role,
-        sessionId: session.sessionId
+        sessionId: session.sessionId,
+        scope
       },
       JWT_SECRET,
-      { expiresIn: '24h' }
+      { expiresIn: Math.floor(ttlMs / 1000) }
     );
 
-    res.cookie('session_token', token, {
-      httpOnly: true,
-      secure: isProd,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: MAX_SESSION_LIFESPAN_MS
-    });
+    res.cookie('session_token', token, getSessionCookieOptions(req, true, ttlMs));
 
     addAuditLog({
       id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
@@ -679,27 +956,29 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
       adminName: newUser.name,
       adminRole: newUser.role,
       action: 'CREATE_ADMIN',
-      summary: `Nouveau compte créé (@${newUser.username})`,
-      details: `Rôle : ${newUser.role} • E-mail : ${newUser.email}`
+      summary: `Initialisation du Super Admin (@${newUser.username})`,
+      details: `Rôle : ${newUser.role}`
     });
 
-    const { password: _, ...safeUser } = newUser;
     return res.status(201).json({
       success: true,
       token,
-      admin: safeUser,
+      mfaSetupRequired: scope === 'mfa_setup',
+      admin: sanitizeAdminPublic(newUser),
       role: newUser.role
     });
   } catch (error) {
-    console.error('Server register error:', error);
-    return res.status(500).json({ error: 'Erreur lors de l\'enregistrement.' });
+    console.error('Server bootstrap error:', error);
+    return res.status(500).json({ error: "Erreur lors de l'initialisation du compte administrateur." });
   }
 });
 
-/**
- * POST /api/auth/forgot-password
- * Initiates secure password reset with single-use, 1-hour expiring token
- */
+app.post('/api/auth/register', (_req: Request, res: Response) => {
+  return res.status(403).json({
+    error: "L'inscription publique est désactivée. Les comptes d'équipe doivent être créés par un Super Administrateur."
+  });
+});
+
 app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
   try {
     const { identifier } = req.body;
@@ -707,20 +986,59 @@ app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Veuillez saisir votre adresse e-mail ou identifiant.' });
     }
 
-    const cleanId = normalizeIdentifier(identifier);
-    const user = findUserByOrQuery(cleanId);
-
-    // Generic response returned regardless of user existence to prevent account enumeration
     const genericResponse = {
       success: true,
-      message: 'Si cet identifiant correspond à un compte actif, des instructions de réinitialisation ont été envoyées.'
+      message: 'Si cet identifiant correspond à un compte actif, des instructions de réinitialisation ont été envoyées par e-mail.'
     };
 
-    if (!user) {
+    const cleanId = normalizeIdentifier(identifier);
+    const user = findUserByOrQuery(cleanId);
+    if (!user || user.status === 'suspended') {
       return res.json(genericResponse);
     }
 
-    const resetToken = createPasswordResetToken(user.id);
+    const rawToken = createPasswordResetToken(user.id);
+    const resendKey = (process.env.RESEND_API_KEY || '').trim();
+    const resendFrom = (process.env.RESEND_FROM_EMAIL || '').trim() || '3 Communes Boutique <onboarding@resend.dev>';
+    const appOrigin = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
+    let emailSent = false;
+
+    if (resendKey) {
+      try {
+        const resp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            from: resendFrom,
+            to: [user.email],
+            subject: '[3 Communes Informatique] Réinitialisation de votre mot de passe',
+            text: [
+              `Bonjour ${user.name},`,
+              '',
+              `Voici votre jeton unique de réinitialisation (valable 1 heure) :`,
+              '',
+              rawToken,
+              '',
+              `Rendez-vous sur ${appOrigin} -> Espace Administration -> Mot de passe oublié.`
+            ].join('\n')
+          })
+        });
+        emailSent = resp.ok;
+      } catch {
+        emailSent = false;
+      }
+    } else {
+      addSecurityAlert({
+        severity: 'medium',
+        type: 'EMAIL_PROVIDER_UNCONFIGURED',
+        message: 'Demande de réinitialisation sans fournisseur Resend configuré.',
+        ip: req.ip,
+        userId: user.id
+      });
+    }
 
     addAuditLog({
       id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
@@ -731,31 +1049,22 @@ app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
       adminName: user.name,
       adminRole: user.role,
       action: 'RESET_SYSTEM',
-      summary: `Demande de réinitialisation de mot de passe générée pour @${user.username}`,
-      details: `Jeton à usage unique valide 1 heure.`
+      summary: `Demande de réinitialisation générée pour @${user.username}`,
+      details: emailSent ? 'E-mail sécurisé envoyé (jeton unique valide 1h).' : 'Jeton généré (service e-mail non configuré).'
     });
 
-    return res.json({
-      ...genericResponse,
-      resetToken: !isProd ? resetToken : undefined // Expose token in non-prod for automated testing
-    });
-  } catch (error) {
+    return res.json(genericResponse);
+  } catch {
     return res.status(500).json({ error: 'Erreur lors de la demande de réinitialisation.' });
   }
 });
 
-/**
- * POST /api/auth/reset-password
- * Validates single-use expiring token and updates password
- */
 app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
   try {
     const { token, newPassword } = req.body;
-
     if (!token || !newPassword) {
       return res.status(400).json({ error: 'Jeton de réinitialisation et nouveau mot de passe requis.' });
     }
-
     if (newPassword.trim().length < 8) {
       return res.status(400).json({ error: 'Le nouveau mot de passe doit comporter au moins 8 caractères.' });
     }
@@ -767,13 +1076,12 @@ app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
 
     const hashedPassword = await hashPassword(newPassword.trim());
     const updated = updateAdmin(result.userId, { password: hashedPassword });
-
     if (!updated) {
       return res.status(404).json({ error: 'Utilisateur introuvable.' });
     }
 
-    // Invalidate all existing sessions for this user (forcing re-login across all devices)
     invalidateAllUserSessions(result.userId);
+    purgeUserPasswordResets(result.userId);
 
     addAuditLog({
       id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
@@ -789,7 +1097,7 @@ app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
     });
 
     return res.json({ success: true, message: 'Votre mot de passe a été réinitialisé avec succès.' });
-  } catch (error) {
+  } catch {
     return res.status(500).json({ error: 'Erreur lors de la réinitialisation du mot de passe.' });
   }
 });
@@ -797,33 +1105,20 @@ app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
 // -----------------------------------------------------------------------------
 // 6. PROTECTED ADMINISTRATIVE & RBAC ENDPOINTS
 // -----------------------------------------------------------------------------
-
-/**
- * GET /api/auth/admins
- * Protected: Super Admin and Store Manager only. Passwords are never returned.
- */
 app.get(
   '/api/auth/admins',
   authenticateSession,
   requireRole('Super Admin', 'Store Manager'),
-  (req: AuthRequest, res: Response) => {
+  (_req: AuthRequest, res: Response) => {
     try {
       const db = readDatabase();
-      const safeAdmins = db.admins.map((adm) => {
-        const { password: _, ...safe } = adm;
-        return safe;
-      });
-      return res.json({ admins: safeAdmins });
+      return res.json({ admins: db.admins.map(sanitizeAdminPublic) });
     } catch {
       return res.status(500).json({ error: 'Impossible de récupérer la liste des administrateurs.' });
     }
   }
 );
 
-/**
- * POST /api/auth/admins
- * Protected: Super Admin only.
- */
 app.post(
   '/api/auth/admins',
   authenticateSession,
@@ -831,35 +1126,46 @@ app.post(
   async (req: AuthRequest, res: Response) => {
     try {
       const { name, username, email, role, password, avatarColor } = req.body;
-
       if (!name || !username || !password) {
         return res.status(400).json({ error: 'Tous les champs obligatoires doivent être renseignés.' });
       }
-
       if (password.trim().length < 8) {
         return res.status(400).json({ error: 'Le mot de passe administrateur doit contenir au moins 8 caractères.' });
       }
 
-      const cleanUsername = normalizeIdentifier(username).replace(/[^a-z0-9_.-@]/g, '');
-      const cleanEmail = (email || '').trim().toLowerCase();
-
-      const db = readDatabase();
-      if (db.admins.some((a) => a.username.toLowerCase() === cleanUsername)) {
-        return res.status(409).json({ error: `L'identifiant "@${cleanUsername}" est déjà utilisé.` });
+      const cleanUsername = normalizeIdentifier(username).replace(/[^a-z0-9_.-]/g, '');
+      const cleanEmail = (email || '').trim().toLowerCase() || `${cleanUsername}@3communes.fr`;
+      if (!cleanUsername) {
+        return res.status(400).json({ error: 'Identifiant invalide.' });
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return res.status(400).json({ error: 'Adresse e-mail invalide.' });
       }
 
+      const db = readDatabase();
+      if (
+        db.admins.some(
+          (a) => a.username.toLowerCase() === cleanUsername || (a.email || '').toLowerCase() === cleanEmail
+        )
+      ) {
+        return res.status(409).json({ error: 'Un compte utilise déjà cet identifiant ou cette adresse e-mail.' });
+      }
+
+      const allowedRoles: AdminAccount['role'][] = ['Super Admin', 'Store Manager', 'Staff'];
+      const safeRole: AdminAccount['role'] = allowedRoles.includes(role) ? role : 'Staff';
       const hashedPassword = await hashPassword(password.trim());
 
-      const newAccount: AdminAccount = {
+      const newAccount: StoredAdminRecord = {
         id: 'admin-' + Date.now(),
         username: cleanUsername,
-        name: sanitizeInputString(name),
-        email: cleanEmail || `${cleanUsername}@3communes.fr`,
-        role: role || 'Staff',
+        name: sanitizeInputString(name).slice(0, 100),
+        email: cleanEmail,
+        role: safeRole,
         password: hashedPassword,
-        avatarColor: avatarColor || '#3f704d',
+        avatarColor: typeof avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(avatarColor) ? avatarColor : '#3f704d',
         createdAt: new Date().toISOString(),
-        status: 'active'
+        status: 'active',
+        mfaEnabled: false
       };
 
       addAdmin(newAccount);
@@ -874,67 +1180,86 @@ app.post(
         adminRole: (req.user?.role as AdminAccount['role']) || 'Super Admin',
         action: 'CREATE_ADMIN',
         summary: `Création du compte administrateur "@${newAccount.username}" (${newAccount.name})`,
-        details: `Rôle : ${newAccount.role} • E-mail : ${newAccount.email}`
+        details: `Rôle : ${newAccount.role}`
       });
 
-      const { password: _, ...safe } = newAccount;
-      return res.status(201).json({ success: true, admin: safe });
+      return res.status(201).json({ success: true, admin: sanitizeAdminPublic(newAccount) });
     } catch {
       return res.status(500).json({ error: 'Erreur lors de la création du compte administrateur.' });
     }
   }
 );
 
-/**
- * PUT /api/auth/admins/:id
- * Protected: Super Admin or self-update for Store Manager
- */
-app.put(
-  '/api/auth/admins/:id',
-  authenticateSession,
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const { id } = req.params;
-      const actingRole = req.user?.role;
-      const isSelf = req.user?.id === id;
+app.put('/api/auth/admins/:id', authenticateSession, async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const actingRole = req.user?.role;
+    const isSelf = req.user?.id === id;
 
-      if (actingRole !== 'Super Admin' && !isSelf) {
-        return res.status(403).json({ error: 'Vous ne pouvez modifier que votre propre compte.' });
-      }
-
-      const updates = { ...req.body };
-
-      // Prevent non-super-admins from escalating their role
-      if (actingRole !== 'Super Admin' && updates.role) {
-        delete updates.role;
-      }
-
-      if (updates.name) updates.name = sanitizeInputString(updates.name);
-
-      if (updates.password && typeof updates.password === 'string') {
-        if (updates.password.trim().length < 8) {
-          return res.status(400).json({ error: 'Le nouveau mot de passe doit comporter au moins 8 caractères.' });
-        }
-        updates.password = await hashPassword(updates.password.trim());
-      }
-
-      const updated = updateAdmin(id, updates);
-      if (!updated) {
-        return res.status(404).json({ error: 'Administrateur introuvable.' });
-      }
-
-      const { password: _, ...safe } = updated;
-      return res.json({ success: true, admin: safe });
-    } catch {
-      return res.status(500).json({ error: 'Erreur lors de la mise à jour de l\'administrateur.' });
+    if (actingRole !== 'Super Admin' && !isSelf) {
+      return res.status(403).json({ error: 'Vous ne pouvez modifier que votre propre compte.' });
     }
-  }
-);
 
-/**
- * DELETE /api/auth/admins/:id
- * Protected: Super Admin only. Cannot delete root super admin.
- */
+    const db = readDatabase();
+    const existing = db.admins.find((a) => a.id === id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Administrateur introuvable.' });
+    }
+
+    const rawUpdates = req.body && typeof req.body === 'object' ? req.body : {};
+    const updates: Partial<StoredAdminRecord> = {};
+
+    if (typeof rawUpdates.name === 'string' && rawUpdates.name.trim()) {
+      updates.name = sanitizeInputString(rawUpdates.name).slice(0, 100);
+    }
+    if (typeof rawUpdates.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rawUpdates.avatarColor)) {
+      updates.avatarColor = rawUpdates.avatarColor;
+    }
+
+    if (actingRole === 'Super Admin') {
+      const allowedRoles: AdminAccount['role'][] = ['Super Admin', 'Store Manager', 'Staff'];
+      if (allowedRoles.includes(rawUpdates.role)) {
+        updates.role = rawUpdates.role;
+      }
+      if (rawUpdates.status === 'active' || rawUpdates.status === 'suspended') {
+        updates.status = rawUpdates.status;
+      }
+    }
+
+    let shouldRevokeSessions = updates.status === 'suspended' || (updates.role && updates.role !== existing.role);
+
+    if (rawUpdates.password && typeof rawUpdates.password === 'string') {
+      if (actingRole !== 'Super Admin') {
+        if (
+          typeof rawUpdates.currentPassword !== 'string' ||
+          !(await comparePassword(rawUpdates.currentPassword.trim(), existing.password))
+        ) {
+          return res.status(401).json({ error: 'Mot de passe actuel requis ou incorrect.' });
+        }
+      }
+      if (rawUpdates.password.trim().length < 8) {
+        return res.status(400).json({ error: 'Le nouveau mot de passe doit comporter au moins 8 caractères.' });
+      }
+      updates.password = await hashPassword(rawUpdates.password.trim());
+      shouldRevokeSessions = true;
+    }
+
+    const updated = updateAdmin(id, updates);
+    if (!updated) {
+      return res.status(404).json({ error: 'Administrateur introuvable.' });
+    }
+
+    if (shouldRevokeSessions) {
+      invalidateAllUserSessions(id);
+      purgeUserPasswordResets(id);
+    }
+
+    return res.json({ success: true, admin: sanitizeAdminPublic(updated) });
+  } catch {
+    return res.status(500).json({ error: "Erreur lors de la mise à jour de l'administrateur." });
+  }
+});
+
 app.delete(
   '/api/auth/admins/:id',
   authenticateSession,
@@ -945,8 +1270,10 @@ app.delete(
       const success = deleteAdmin(id);
 
       if (!success) {
-        return res.status(403).json({ error: 'Impossible de supprimer le Super Admin permanent (3communesinfo@gmail.com).' });
+        return res.status(403).json({ error: 'Impossible de supprimer le Super Admin permanent.' });
       }
+
+      invalidateAllUserSessions(id);
 
       addAuditLog({
         id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
@@ -957,69 +1284,84 @@ app.delete(
         adminName: req.user?.name || 'Direction',
         adminRole: (req.user?.role as AdminAccount['role']) || 'Super Admin',
         action: 'DELETE_ADMIN',
-        summary: `Suppression du compte administrateur ID: ${id}`,
+        summary: `Suppression du compte administrateur ID: ${sanitizeInputString(id).slice(0, 64)}`,
         details: 'Opération validée par le Super Admin.'
       });
 
       return res.json({ success: true, message: 'Administrateur supprimé avec succès.' });
     } catch {
-      return res.status(500).json({ error: 'Erreur lors de la suppression de l\'administrateur.' });
+      return res.status(500).json({ error: "Erreur lors de la suppression de l'administrateur." });
     }
   }
 );
 
-/**
- * GET /api/auth/audit-logs
- * Protected: Super Admin and Store Manager
- */
 app.get(
   '/api/auth/audit-logs',
   authenticateSession,
   requireRole('Super Admin', 'Store Manager'),
-  (req: AuthRequest, res: Response) => {
+  (_req: AuthRequest, res: Response) => {
     try {
       const db = readDatabase();
       return res.json({ auditLogs: db.auditLogs || [] });
     } catch {
-      return res.status(500).json({ error: 'Impossible de récupérer les journaux d\'audit.' });
+      return res.status(500).json({ error: "Impossible de récupérer les journaux d'audit." });
     }
   }
 );
 
-/**
- * POST /api/auth/audit-logs
- * Protected: authenticated users only
- */
-app.post('/api/auth/audit-logs', authenticateSession, (req: AuthRequest, res: Response) => {
-  try {
-    const entry = req.body as AuditLogEntry;
-    if (entry && entry.action) {
+const ALLOWED_CLIENT_AUDIT_ACTIONS = new Set([
+  'ADD_PRODUCT',
+  'UPDATE_PRODUCT',
+  'DELETE_PRODUCT',
+  'RESET_PRODUCTS',
+  'ADD_CATEGORY',
+  'DELETE_CATEGORY',
+  'UPDATE_REPAIRS',
+  'UPDATE_PRINT_PRICING',
+  'UPDATE_MONEY_SETTINGS',
+  'UPDATE_SLIDER',
+  'UPDATE_STORE_SETTINGS'
+]);
+
+app.post(
+  '/api/auth/audit-logs',
+  authenticateSession,
+  requireRole('Super Admin', 'Store Manager', 'Staff'),
+  (req: AuthRequest, res: Response) => {
+    try {
+      const entry = req.body as Partial<AuditLogEntry>;
+      if (!entry || typeof entry.action !== 'string' || !ALLOWED_CLIENT_AUDIT_ACTIONS.has(entry.action)) {
+        return res.status(400).json({ error: "Action d'audit non autorisée." });
+      }
+      const nowIso = new Date().toISOString();
       addAuditLog({
-        ...entry,
-        adminId: req.user?.id || entry.adminId,
-        adminUsername: req.user?.username || entry.adminUsername,
-        adminName: req.user?.name || entry.adminName,
-        adminRole: (req.user?.role as AdminAccount['role']) || entry.adminRole
+        id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
+        timestamp: nowIso,
+        formattedTime: new Date().toLocaleString('fr-FR'),
+        adminId: req.user!.id,
+        adminUsername: req.user!.username,
+        adminName: req.user!.name,
+        adminRole: req.user!.role as AdminAccount['role'],
+        action: entry.action as AuditLogEntry['action'],
+        summary: sanitizeInputString(entry.summary || entry.action).slice(0, 240),
+        details: entry.details ? sanitizeInputString(entry.details).slice(0, 400) : undefined,
+        targetItemName: entry.targetItemName ? sanitizeInputString(entry.targetItemName).slice(0, 120) : undefined
       });
+      return res.json({ success: true });
+    } catch {
+      return res.status(500).json({ error: "Erreur d'enregistrement de l'audit." });
     }
-    return res.json({ success: true });
-  } catch {
-    return res.status(500).json({ error: 'Erreur d\'enregistrement de l\'audit.' });
   }
-});
+);
 
 // -----------------------------------------------------------------------------
-// 7. SECURITY MONITORING & ALERTS
+// 7. SECURITY MONITORING & ENCRYPTED BACKUPS
 // -----------------------------------------------------------------------------
-/**
- * GET /api/admin/security-alerts
- * Protected: Super Admin only
- */
 app.get(
   '/api/admin/security-alerts',
   authenticateSession,
   requireRole('Super Admin'),
-  (req: AuthRequest, res: Response) => {
+  (_req: AuthRequest, res: Response) => {
     try {
       const db = readDatabase();
       return res.json({
@@ -1032,18 +1374,11 @@ app.get(
   }
 );
 
-// -----------------------------------------------------------------------------
-// 8. DATABASE ENCRYPTED BACKUPS & RESTORATION
-// -----------------------------------------------------------------------------
-/**
- * GET /api/admin/backups
- * Protected: Super Admin only
- */
 app.get(
   '/api/admin/backups',
   authenticateSession,
   requireRole('Super Admin'),
-  (req: AuthRequest, res: Response) => {
+  (_req: AuthRequest, res: Response) => {
     try {
       const db = readDatabase();
       return res.json({ backups: db.backups || [] });
@@ -1053,10 +1388,6 @@ app.get(
   }
 );
 
-/**
- * POST /api/admin/backup-now
- * Triggers an immediate authenticated AES-256-GCM encrypted database backup
- */
 app.post(
   '/api/admin/backup-now',
   authenticateSession,
@@ -1064,35 +1395,61 @@ app.post(
   (req: AuthRequest, res: Response) => {
     try {
       const backupMeta = createDatabaseBackup();
+      addAuditLog({
+        id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
+        timestamp: new Date().toISOString(),
+        formattedTime: new Date().toLocaleString('fr-FR'),
+        adminId: req.user!.id,
+        adminUsername: req.user!.username,
+        adminName: req.user!.name,
+        adminRole: req.user!.role as AdminAccount['role'],
+        action: 'BACKUP_CREATED',
+        summary: `Sauvegarde chiffrée AES-256-GCM créée (${backupMeta.filename})`
+      });
       return res.json({ success: true, backup: backupMeta });
     } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      return res.status(500).json({ error: `Échec de la sauvegarde : ${errorMsg}` });
+      console.error('Backup error:', err);
+      return res.status(500).json({ error: 'Échec de la création de la sauvegarde.' });
     }
   }
 );
 
-/**
- * POST /api/admin/restore-backup
- * Tests and restores an encrypted database backup with integrity verification
- */
 app.post(
   '/api/admin/restore-backup',
   authenticateSession,
   requireRole('Super Admin'),
   (req: AuthRequest, res: Response) => {
     try {
-      const { filename } = req.body;
+      const { filename, verifyOnly } = req.body as { filename?: string; verifyOnly?: boolean };
       if (!filename) {
         return res.status(400).json({ error: 'Nom du fichier de sauvegarde requis.' });
       }
 
-      const result = restoreDatabaseBackup(filename);
+      const result = restoreDatabaseBackup(filename, Boolean(verifyOnly));
       if (!result.success) {
         return res.status(400).json({ error: result.error });
       }
 
-      return res.json({ success: true, message: 'Base de données restaurée avec succès.', checksum: result.restoredChecksum });
+      if (!verifyOnly) {
+        addAuditLog({
+          id: 'audit-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'),
+          timestamp: new Date().toISOString(),
+          formattedTime: new Date().toLocaleString('fr-FR'),
+          adminId: req.user!.id,
+          adminUsername: req.user!.username,
+          adminName: req.user!.name,
+          adminRole: req.user!.role as AdminAccount['role'],
+          action: 'BACKUP_RESTORED',
+          summary: `Restauration vérifiée effectuée depuis ${filename}`
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: verifyOnly ? 'Sauvegarde déchiffrée et vérifiée.' : 'Base de données restaurée sans perte de données.',
+        checksum: result.restoredChecksum,
+        preRestoreSnapshot: result.preRestoreSnapshot
+      });
     } catch {
       return res.status(500).json({ error: 'Erreur lors de la restauration.' });
     }
@@ -1100,17 +1457,13 @@ app.post(
 );
 
 // -----------------------------------------------------------------------------
-// 9. CRM & CUSTOMER INQUIRIES PROTECTION (RBAC + IDOR PROTECTION)
+// 8. CRM & CUSTOMER INQUIRIES PROTECTION (RBAC + STRICT IDOR PREVENTION)
 // -----------------------------------------------------------------------------
-/**
- * GET /api/crm/requests
- * Protected: Super Admin, Store Manager, Staff (CRM management)
- */
 app.get(
   '/api/crm/requests',
   authenticateSession,
   requireRole('Super Admin', 'Store Manager', 'Staff'),
-  (req: AuthRequest, res: Response) => {
+  (_req: AuthRequest, res: Response) => {
     try {
       const db = readDatabase();
       return res.json({ requests: db.customerRequests || [] });
@@ -1120,46 +1473,30 @@ app.get(
   }
 );
 
-/**
- * GET /api/crm/my-requests
- * Protected: Returns only the authenticated user's own requests (IDOR prevention)
- */
 app.get('/api/crm/my-requests', authenticateSession, (req: AuthRequest, res: Response) => {
   try {
     const db = readDatabase();
-    const userEmail = (req.user?.email || '').toLowerCase();
-    const username = (req.user?.username || '').toLowerCase();
-
-    const myRequests = (db.customerRequests || []).filter((r) => {
-      const reqEmail = (r.customerEmail || '').toLowerCase();
-      const reqName = (r.customerName || '').toLowerCase();
-      return reqEmail === userEmail || reqName === username;
-    });
-
+    const myRequests = (db.customerRequests || []).filter((r) => r.createdByUserId === req.user!.id);
     return res.json({ requests: myRequests });
   } catch {
     return res.status(500).json({ error: 'Erreur lors de la récupération de vos commandes.' });
   }
 });
 
-/**
- * POST /api/crm/requests
- * Customer submission (public or authenticated) with server-side validation & sanitization
- */
-app.post('/api/crm/requests', (req: Request, res: Response) => {
+app.post('/api/crm/requests', crmRateLimiter, (req: Request, res: Response) => {
   try {
-    const { 
+    const {
       id,
-      type, 
-      customerName, 
-      customerPhone, 
-      customerEmail, 
+      type,
+      customerName,
+      customerPhone,
+      customerEmail,
       customerLocation,
-      title, 
-      details, 
-      quantity, 
-      totalPrice, 
-      deliveryMethod, 
+      title,
+      details,
+      quantity,
+      totalPrice,
+      deliveryMethod,
       paymentMethod,
       channel
     } = req.body;
@@ -1168,51 +1505,78 @@ app.post('/api/crm/requests', (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Veuillez renseigner votre nom, téléphone et le produit/service.' });
     }
 
-    const sanitizedName = sanitizeInputString(customerName);
-    const sanitizedPhone = sanitizeInputString(customerPhone);
-    const sanitizedEmail = customerEmail && customerEmail !== 'Not specified' ? sanitizeInputString(customerEmail) : undefined;
-    const sanitizedLocation = customerLocation ? sanitizeInputString(customerLocation) : undefined;
-    const sanitizedTitle = sanitizeInputString(title);
-    const sanitizedDetails = details ? sanitizeInputString(details) : undefined;
+    const sanitizedName = sanitizeInputString(customerName).slice(0, 120);
+    const sanitizedPhone = sanitizeInputString(customerPhone).slice(0, 40);
+    const sanitizedEmail =
+      customerEmail && customerEmail !== 'Not specified' ? sanitizeInputString(customerEmail).slice(0, 150) : undefined;
+    const sanitizedLocation = customerLocation ? sanitizeInputString(customerLocation).slice(0, 250) : undefined;
+    const sanitizedTitle = sanitizeInputString(title).slice(0, 200);
+    const sanitizedDetails = details ? sanitizeInputString(details).slice(0, 2000) : undefined;
+    if (!sanitizedName || !sanitizedPhone || !sanitizedTitle) {
+      return res.status(400).json({ error: 'Informations de commande invalides.' });
+    }
+
+    let createdByUserId: string | undefined;
+    const rawCookieToken = req.cookies?.['session_token'] as string | undefined;
+    const rawAuth = req.headers.authorization;
+    const candidateToken = rawCookieToken || (rawAuth?.startsWith('Bearer ') ? rawAuth.slice(7).trim() : undefined);
+    if (candidateToken) {
+      try {
+        const decoded = jwt.verify(candidateToken, JWT_SECRET) as { id?: string; sessionId?: string };
+        if (decoded?.sessionId && getSession(decoded.sessionId)?.isValid) {
+          createdByUserId = decoded.id;
+        }
+      } catch {}
+    }
+
+    const allowedTypes = ['order', 'repair_booking', 'product_request', 'print_order', 'money_transfer'] as const;
+    const safeType = allowedTypes.includes(type) ? type : 'product_request';
     const rawId = typeof id === 'string' ? id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) : '';
+    const generatedId = `${safeType === 'order' ? 'ORD-3CI-' : safeType === 'repair_booking' ? 'REP-3CI-' : 'REQ-'}${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex')}`;
+    const finalId = rawId || generatedId;
+
     const allowedChannels = ['web', 'whatsapp', 'email'] as const;
     const safeChannel = allowedChannels.includes(channel) ? channel : 'web';
+    const parsedQty = Math.floor(Number(quantity) || 1);
+    const safeQty = Math.min(999, Math.max(1, Number.isFinite(parsedQty) ? parsedQty : 1));
+    const parsedTotal = Number(totalPrice) || 0;
+    const safeTotal = Number.isFinite(parsedTotal) ? Math.min(100000, Math.max(0, Math.round(parsedTotal * 100) / 100)) : 0;
 
     const db = readDatabase();
     if (!db.customerRequests) db.customerRequests = [];
 
+    if (db.customerRequests.some((r) => r.id === finalId)) {
+      return res.status(409).json({ error: 'Une commande avec cette référence existe déjà.' });
+    }
+
     const newRequest: CustomerRequest = {
-      id: rawId || ((type === 'order' ? 'ORD-3CI-' : 'REQ-') + Date.now().toString().slice(-4)),
-      type: type || 'product_request',
+      id: finalId,
+      type: safeType as CustomerRequest['type'],
       customerName: sanitizedName,
       customerPhone: sanitizedPhone,
       customerEmail: sanitizedEmail,
       customerLocation: sanitizedLocation,
       title: sanitizedTitle,
       details: sanitizedDetails,
-      quantity: Number(quantity) || 1,
-      totalPrice: Number(totalPrice) || 0,
+      quantity: safeQty,
+      totalPrice: safeTotal,
       deliveryMethod: deliveryMethod === 'delivery' ? 'delivery' : 'pickup',
       paymentMethod: paymentMethod === 'online' ? 'online' : 'counter',
       date: new Date().toISOString(),
       status: 'new',
-      channel: safeChannel
+      channel: safeChannel,
+      ...(createdByUserId ? { createdByUserId } : {})
     };
 
-    const existingIdx = db.customerRequests.findIndex((r) => r.id === newRequest.id);
-    if (existingIdx >= 0) {
-      db.customerRequests[existingIdx] = newRequest;
-    } else {
-      db.customerRequests.unshift(newRequest);
-    }
+    db.customerRequests.unshift(newRequest);
     writeDatabase(db);
 
-    // Fire-and-forget notification email to 3communesinfo@gmail.com
     const storeEmail = '3communesinfo@gmail.com';
     const subject = `[3 Communes] Nouvelle commande ${newRequest.id} - ${newRequest.title}`;
     const modeLabel = newRequest.deliveryMethod === 'delivery' ? 'Livraison express' : 'Retrait boutique';
     const paymentLabel = newRequest.paymentMethod === 'online' ? 'En ligne / CB' : 'Au comptoir';
-    const resendKey = process.env.RESEND_API_KEY;
+    const resendKey = (process.env.RESEND_API_KEY || '').trim();
+    const resendFrom = (process.env.RESEND_FROM_EMAIL || '').trim() || '3 Communes Boutique <onboarding@resend.dev>';
     const appOrigin = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
 
     void (async () => {
@@ -1225,7 +1589,7 @@ app.post('/api/crm/requests', (req: Request, res: Response) => {
               'Content-Type': 'application/json'
             },
             body: JSON.stringify({
-              from: '3 Communes Boutique <onboarding@resend.dev>',
+              from: resendFrom,
               to: [storeEmail],
               subject,
               text: [
@@ -1239,7 +1603,7 @@ app.post('/api/crm/requests', (req: Request, res: Response) => {
               ].join('\n')
             })
           });
-        } else {
+        } else if (!isProd) {
           await fetch(`https://formsubmit.co/ajax/${storeEmail}`, {
             method: 'POST',
             headers: {
@@ -1266,21 +1630,17 @@ app.post('/api/crm/requests', (req: Request, res: Response) => {
             })
           });
         }
-      } catch (err) {
-        console.warn('Email dispatch warning:', err);
+      } catch {
+        // Non-blocking
       }
     })();
 
     return res.status(201).json({ success: true, request: newRequest, emailTarget: storeEmail });
   } catch {
-    return res.status(500).json({ error: 'Erreur lors de l\'enregistrement de votre demande.' });
+    return res.status(500).json({ error: "Erreur lors de l'enregistrement de votre demande." });
   }
 });
 
-/**
- * PATCH /api/crm/requests/:id
- * Protected: Staff, Store Manager, Super Admin
- */
 app.patch(
   '/api/crm/requests/:id',
   authenticateSession,
@@ -1289,21 +1649,17 @@ app.patch(
     try {
       const { id } = req.params;
       const { status } = req.body;
-
       const validStatuses = ['new', 'contacted', 'completed', 'cancelled'];
       if (!validStatuses.includes(status)) {
         return res.status(400).json({ error: 'Statut de commande non valide.' });
       }
-
       const db = readDatabase();
       const target = (db.customerRequests || []).find((r) => r.id === id);
       if (!target) {
         return res.status(404).json({ error: 'Demande introuvable.' });
       }
-
       target.status = status;
       writeDatabase(db);
-
       return res.json({ success: true, request: target });
     } catch {
       return res.status(500).json({ error: 'Erreur lors de la mise à jour.' });
@@ -1311,10 +1667,6 @@ app.patch(
   }
 );
 
-/**
- * DELETE /api/crm/requests/:id
- * Protected: Store Manager, Super Admin only
- */
 app.delete(
   '/api/crm/requests/:id',
   authenticateSession,
@@ -1325,11 +1677,9 @@ app.delete(
       const db = readDatabase();
       const initialCount = (db.customerRequests || []).length;
       db.customerRequests = (db.customerRequests || []).filter((r) => r.id !== id);
-
       if (db.customerRequests.length === initialCount) {
         return res.status(404).json({ error: 'Demande introuvable.' });
       }
-
       writeDatabase(db);
       return res.json({ success: true });
     } catch {
@@ -1339,20 +1689,20 @@ app.delete(
 );
 
 // -----------------------------------------------------------------------------
-// 10. SECURE FILE UPLOAD ENDPOINT (MIME Validation, Magic Bytes, Traversal Prevention)
+// 9. PRIVATE CUSTOMER UPLOADS (OUTSIDE PUBLIC WEB ROOT + AUTHZ PROTECTED)
 // -----------------------------------------------------------------------------
-const UPLOADS_DIR = path.resolve(__dirname, 'public', 'uploads');
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+const PRIVATE_UPLOADS_DIR = path.resolve(__dirname, 'data', 'private_uploads');
+if (!fs.existsSync(PRIVATE_UPLOADS_DIR)) {
+  fs.mkdirSync(PRIVATE_UPLOADS_DIR, { recursive: true });
 }
+const STRICT_UPLOAD_NAME_REGEX = /^doc_[a-zA-Z0-9_-]{12,64}\.(jpg|png|webp|pdf)$/i;
+const MIME_BY_EXT: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.pdf': 'application/pdf'
+};
 
-/**
- * POST /api/upload
- * - Authenticated users only
- * - Checks size limit (5MB)
- * - Verifies file extension AND magic bytes
- * - Generates unguessable UUID filename (prevents directory traversal)
- */
 app.post(
   '/api/upload',
   uploadRateLimiter,
@@ -1367,58 +1717,69 @@ app.post(
     }
     next();
   },
-  express.raw({ type: ['image/*', 'application/pdf'], limit: '5mb' }),
+  express.raw({ type: ['image/*', 'application/pdf'], limit: '2mb' }),
   (req: AuthRequest, res: Response) => {
     try {
-      const contentType = req.headers['content-type'] || '';
+      const contentType = (req.headers['content-type'] || '').toLowerCase();
       const buffer = req.body as Buffer;
 
       if (!buffer || buffer.length === 0) {
         return res.status(400).json({ error: 'Aucun contenu de fichier reçu.' });
       }
-
-      if (buffer.length > 5 * 1024 * 1024) {
-        return res.status(413).json({ error: 'La taille du fichier dépasse la limite de 5 Mo.' });
+      if (buffer.length > 2 * 1024 * 1024) {
+        return res.status(413).json({ error: 'La taille du fichier dépasse la limite de 2 Mo.' });
       }
 
-      // Allowed types
       let ext = '';
+      let canonicalMime = '';
       if (contentType.includes('image/jpeg')) {
-        // JPEG magic bytes: FF D8 FF
         if (buffer[0] !== 0xff || buffer[1] !== 0xd8 || buffer[2] !== 0xff) {
           return res.status(400).json({ error: 'Fichier JPEG corrompu ou signature invalide.' });
         }
         ext = '.jpg';
+        canonicalMime = 'image/jpeg';
       } else if (contentType.includes('image/png')) {
-        // PNG magic bytes: 89 50 4E 47
         if (buffer[0] !== 0x89 || buffer[1] !== 0x50 || buffer[2] !== 0x4e || buffer[3] !== 0x47) {
           return res.status(400).json({ error: 'Fichier PNG corrompu ou signature invalide.' });
         }
         ext = '.png';
+        canonicalMime = 'image/png';
       } else if (contentType.includes('image/webp')) {
-        // WebP magic bytes: RIFF....WEBP
         const header = buffer.subarray(0, 12).toString('ascii');
         if (!header.startsWith('RIFF') || !header.endsWith('WEBP')) {
           return res.status(400).json({ error: 'Fichier WebP corrompu ou signature invalide.' });
         }
         ext = '.webp';
+        canonicalMime = 'image/webp';
       } else if (contentType.includes('application/pdf')) {
-        // PDF magic bytes: %PDF (25 50 44 46)
         if (buffer[0] !== 0x25 || buffer[1] !== 0x50 || buffer[2] !== 0x44 || buffer[3] !== 0x46) {
           return res.status(400).json({ error: 'Fichier PDF corrompu ou signature invalide.' });
         }
         ext = '.pdf';
+        canonicalMime = 'application/pdf';
       } else {
-        return res.status(415).json({ 
-          error: 'Format de fichier non autorisé. Formats acceptés : JPEG, PNG, WebP, PDF.' 
+        return res.status(415).json({
+          error: 'Format de fichier non autorisé. Formats acceptés : JPEG, PNG, WebP, PDF.'
         });
       }
 
-      // Generate sanitized unguessable filename (path traversal prevention)
-      const safeFilename = `doc_${Date.now()}_${crypto.randomBytes(8).toString('hex')}${ext}`;
-      const filePath = path.resolve(UPLOADS_DIR, safeFilename);
+      const safeFilename = `doc_${crypto.randomUUID()}${ext}`;
+      const filePath = path.resolve(PRIVATE_UPLOADS_DIR, safeFilename);
+      if (!filePath.startsWith(PRIVATE_UPLOADS_DIR + path.sep)) {
+        return res.status(400).json({ error: 'Chemin de fichier invalide.' });
+      }
 
       fs.writeFileSync(filePath, buffer);
+
+      const db = readDatabase();
+      if (!db.uploadsMeta) db.uploadsMeta = [];
+      db.uploadsMeta.unshift({
+        filename: safeFilename,
+        contentType: canonicalMime,
+        uploadedBy: req.user!.id,
+        createdAt: new Date().toISOString()
+      });
+      writeDatabase(db);
 
       return res.status(201).json({
         success: true,
@@ -1426,54 +1787,83 @@ app.post(
         url: `/uploads/${safeFilename}`
       });
     } catch {
-      return res.status(500).json({ error: 'Erreur lors de l\'enregistrement du fichier.' });
+      return res.status(500).json({ error: "Erreur lors de l'enregistrement du fichier." });
     }
   }
 );
 
+app.get('/uploads/:filename', authenticateSession, (req: AuthRequest, res: Response) => {
+  try {
+    const rawName = String(req.params.filename || '');
+    if (
+      !rawName ||
+      rawName.includes('..') ||
+      rawName.includes('/') ||
+      rawName.includes('\\') ||
+      !STRICT_UPLOAD_NAME_REGEX.test(rawName)
+    ) {
+      return res.status(404).send('Not found');
+    }
+
+    const filePath = path.resolve(PRIVATE_UPLOADS_DIR, rawName);
+    if (!filePath.startsWith(PRIVATE_UPLOADS_DIR + path.sep) || !fs.existsSync(filePath)) {
+      return res.status(404).send('Not found');
+    }
+
+    const db = readDatabase();
+    const meta = (db.uploadsMeta || []).find((m) => m.filename === rawName);
+    const isManagerOrSuper = ['Super Admin', 'Store Manager'].includes(req.user!.role);
+    const isOwner = Boolean(meta && meta.uploadedBy === req.user!.id);
+
+    // Require explicit owner match or Super Admin / Store Manager role
+    if (!isManagerOrSuper && !isOwner) {
+      return res.status(403).send('Forbidden');
+    }
+
+    const ext = path.extname(rawName).toLowerCase();
+    const safeMime = meta?.contentType || MIME_BY_EXT[ext] || 'application/octet-stream';
+    const disposition = safeMime === 'application/pdf' ? 'attachment' : 'inline';
+
+    res.setHeader('Content-Type', safeMime);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${rawName}"`);
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+
+    return res.sendFile(filePath);
+  } catch {
+    return res.status(500).send('Error reading file');
+  }
+});
+
 // -----------------------------------------------------------------------------
-// 11. PRIVACY & GDPR COMPLIANCE (FRANCE / EU)
+// 10. PRIVACY & GDPR COMPLIANCE
 // -----------------------------------------------------------------------------
-/**
- * GET /api/gdpr/export-my-data
- * Right to data portability
- */
 app.get('/api/gdpr/export-my-data', authenticateSession, (req: AuthRequest, res: Response) => {
   try {
     const db = readDatabase();
-    const userId = req.user?.id;
-    const userEmail = (req.user?.email || '').toLowerCase();
-
+    const userId = req.user!.id;
     const userAccount = db.admins.find((a) => a.id === userId);
-    const { password: _, ...safeAccount } = userAccount || {};
-
-    const userRequests = (db.customerRequests || []).filter(
-      (r) => (r.customerEmail || '').toLowerCase() === userEmail
-    );
-
+    const userRequests = (db.customerRequests || []).filter((r) => r.createdByUserId === userId);
     const userLogs = (db.auditLogs || []).filter((l) => l.adminId === userId);
 
     return res.json({
       exportDate: new Date().toISOString(),
-      subject: safeAccount,
+      subject: userAccount ? sanitizeAdminPublic(userAccount) : null,
       requests: userRequests,
       logs: userLogs
     });
   } catch {
-    return res.status(500).json({ error: 'Erreur lors de l\'export des données.' });
+    return res.status(500).json({ error: "Erreur lors de l'export des données." });
   }
 });
 
-/**
- * DELETE /api/gdpr/delete-my-data
- * Right to erasure (Right to be forgotten)
- */
 app.delete('/api/gdpr/delete-my-data', authenticateSession, (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ error: 'Non authentifié.' });
 
-    // Root super admin cannot be erased
     if (req.user?.username.toLowerCase() === 'admin' || req.user?.email.toLowerCase() === '3communesinfo@gmail.com') {
       return res.status(403).json({ error: 'Le compte Super Admin permanent ne peut pas être supprimé.' });
     }
@@ -1483,14 +1873,13 @@ app.delete('/api/gdpr/delete-my-data', authenticateSession, (req: AuthRequest, r
     db.sessions = db.sessions.filter((s) => s.userId !== userId);
     writeDatabase(db);
 
-    res.clearCookie('session_token', { httpOnly: true, sameSite: 'lax', path: '/' });
+    res.clearCookie('session_token', getSessionCookieOptions(req, false));
     return res.json({ success: true, message: 'Vos données personnelles ont été supprimées.' });
   } catch {
     return res.status(500).json({ error: 'Erreur lors de la suppression de vos données.' });
   }
 });
 
-// Health diagnostic endpoint (parity with Cloudflare Pages Function)
 app.get('/api/health', (_req: Request, res: Response) => {
   try {
     const db = readDatabase();
@@ -1507,10 +1896,9 @@ app.get('/api/health', (_req: Request, res: Response) => {
 });
 
 // -----------------------------------------------------------------------------
-// 12. VITE SPA MIDDLEWARE / PRODUCTION STATIC FILE SERVING
+// 11. VITE SPA MIDDLEWARE / PRODUCTION STATIC FILE SERVING
 // -----------------------------------------------------------------------------
 async function startServer() {
-  // Execute automated encrypted backup of central database on server startup
   try {
     const initialBackup = createDatabaseBackup();
     console.log(`[Security] Automated encrypted backup created: ${initialBackup.filename} (${initialBackup.sizeBytes} bytes)`);
@@ -1520,7 +1908,7 @@ async function startServer() {
 
   if (isProd) {
     app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (req: Request, res: Response) => {
+    app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
     });
   } else {
@@ -1533,8 +1921,6 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[3 Communes Server] Running on http://0.0.0.0:${PORT}`);
-    console.log(`[3 Communes Server] Central Database synced at data/central_store.json`);
-    console.log(`[3 Communes Server] Security Layer: Helmet, CSP, HttpOnly Cookies, RBAC, Rate-Limiting Active`);
   });
 }
 

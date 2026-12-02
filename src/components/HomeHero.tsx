@@ -202,7 +202,7 @@ export const HomeHero: React.FC<HomeHeroProps> = ({
               </div>
 
               {/* Visible Google Map mini-frame */}
-              <div className="rounded-xl overflow-hidden border border-emerald-200 shadow-xs h-36 relative mt-2">
+              <div className="rounded-xl overflow-hidden border border-emerald-200 shadow-xs h-36 relative isolate z-0 mt-2">
                 <StoreGoogleMap
                   compact
                   storeName={storeSettings?.storeName || '3 Communes Informatique'}
@@ -263,7 +263,7 @@ export const HomeHero: React.FC<HomeHeroProps> = ({
         </div>
 
         {/* Visible interactive responsive Google Map */}
-        <div className="w-full h-80 sm:h-96 rounded-2xl overflow-hidden border border-emerald-200 shadow-xs relative">
+        <div className="w-full h-80 sm:h-96 rounded-2xl overflow-hidden border border-emerald-200 shadow-xs relative isolate z-0">
           <StoreGoogleMap
             storeName={storeSettings?.storeName || '3 Communes Informatique'}
             streetAddress={storeSettings?.streetAddress || '4-6 boulevard de la Boissiere'}

@@ -113,7 +113,7 @@ export const OrderReceiptModal: React.FC<OrderReceiptModalProps> = ({ order, onC
           <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-start space-x-2 text-[11px] text-emerald-900">
             <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
             <div>
-              Commande enregistrée dans le CRM et notification transmise à <strong>3communesinfo@gmail.com</strong>.
+              Votre commande a bien été transmise à notre boutique (<strong>3communesinfo@gmail.com</strong>).
             </div>
           </div>
 

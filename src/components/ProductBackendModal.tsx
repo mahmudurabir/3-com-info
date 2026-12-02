@@ -3,10 +3,8 @@ import {
   Product, 
   ProductCategory, 
   AdminAccount, 
-  AdminRole, 
   AuditLogEntry, 
   AuditActionType,
-  INITIAL_ADMIN_ACCOUNTS,
   RepairServiceTariff,
   PrintPricingSettings,
   MoneyTransferPartner,
@@ -14,7 +12,6 @@ import {
   ServiceSlideItem,
   CustomerRequest
 } from '../types';
-import { INITIAL_AUDIT_LOGS } from '../data/initialAuditLogs';
 import { authService } from '../services/authService';
 import { AuditTrailView } from './AuditTrailView';
 import { AdminAccountsView } from './AdminAccountsView';
@@ -48,14 +45,15 @@ import {
   Package,
   History,
   Users,
-  Shield,
   ArrowRight,
   Wrench,
   Printer,
   Send,
   SlidersHorizontal,
   Settings,
-  Inbox
+  Inbox,
+  Copy,
+  Smartphone
 } from 'lucide-react';
 
 interface ProductBackendModalProps {
@@ -99,88 +97,7 @@ interface ProductBackendModalProps {
   onCurrentUserChange?: (admin: AdminAccount | null) => void;
 }
 
-const ADMINS_STORAGE_KEYS = [
-  '3communes_admin_accounts_v2',
-  '3communes_admin_accounts_v1',
-  '3communes_admin_accounts',
-  '3communes_admins'
-];
-
-export const loadAllStoredAdmins = (): AdminAccount[] => {
-  const merged: AdminAccount[] = [];
-  const seenUsernames = new Set<string>();
-
-  // Always seed INITIAL_ADMIN_ACCOUNTS first (Safayet Sharif and default admins)
-  for (const acc of INITIAL_ADMIN_ACCOUNTS) {
-    merged.push({ ...acc });
-    seenUsernames.add(acc.username.trim().toLowerCase());
-    if (acc.email) seenUsernames.add(acc.email.trim().toLowerCase());
-  }
-
-  // Load from each storage key to recover any accounts created in any version
-  for (const key of ADMINS_STORAGE_KEYS) {
-    try {
-      const raw = localStorage.getItem(key);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          for (const item of parsed) {
-            if (item && item.username) {
-              const uLower = item.username.trim().toLowerCase();
-              const eLower = (item.email || '').trim().toLowerCase();
-              const existingIndex = merged.findIndex(
-                (a) => a.username.trim().toLowerCase() === uLower || (eLower && (a.email || '').trim().toLowerCase() === eLower)
-              );
-              if (existingIndex >= 0) {
-                if (item.password) {
-                  merged[existingIndex].password = item.password;
-                }
-                if (item.name) {
-                  merged[existingIndex].name = item.name;
-                }
-                if (item.role) {
-                  merged[existingIndex].role = item.role;
-                }
-              } else {
-                merged.push(item);
-                seenUsernames.add(uLower);
-                if (eLower) seenUsernames.add(eLower);
-              }
-            }
-          }
-        }
-      }
-    } catch {}
-  }
-
-  // Ensure permanent root Super Admin (3communesinfo@gmail.com) is always active Super Admin
-  const rootIdx = merged.findIndex(
-    (a) => a.username.toLowerCase() === 'admin' || (a.email && a.email.toLowerCase() === '3communesinfo@gmail.com')
-  );
-  if (rootIdx >= 0) {
-    merged[rootIdx].role = 'Super Admin';
-    merged[rootIdx].status = 'active';
-  }
-
-  return merged;
-};
-
-export const saveStoredAdmins = (adminsList: AdminAccount[]) => {
-  try {
-    const serialized = JSON.stringify(adminsList);
-    ADMINS_STORAGE_KEYS.forEach((k) => {
-      try {
-        localStorage.setItem(k, serialized);
-      } catch {}
-    });
-  } catch (e) {
-    console.error('Failed to save admins', e);
-  }
-};
-
-const AUDIT_LOGS_STORAGE_KEY = '3communes_audit_logs_v1';
-const CURRENT_ADMIN_STORAGE_KEY = '3communes_active_admin_v2';
-
+// Legacy browser admin/audit storage keys are purged by authService on startup.
 export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
   isOpen,
   onClose,
@@ -213,32 +130,23 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
   currentUser = null,
   onCurrentUserChange = () => {}
 }) => {
-  // Registered Admin Accounts
-  const [admins, setAdmins] = useState<AdminAccount[]>(() => {
-    return loadAllStoredAdmins();
-  });
+  // Registered Admin Accounts (server-fetched for authorized managers/super-admins only)
+  const [admins, setAdmins] = useState<AdminAccount[]>([]);
 
-  // Audit Logs
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() => {
-    try {
-      const saved = localStorage.getItem(AUDIT_LOGS_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch {
-      // Fallback
-    }
-    return INITIAL_AUDIT_LOGS;
-  });
+  // Audit Logs (server-fetched for authorized managers/super-admins only)
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
   // Active Admin
   const [currentAdmin, setCurrentAdmin] = useState<AdminAccount | null>(currentUser);
 
   // Authentication State
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(!!currentUser);
+
+  // First-Run Super Admin Setup State (when database has zero admins yet)
+  const [needsSetup, setNeedsSetup] = useState<boolean>(false);
+  const [setupName, setSetupName] = useState('');
+  const [setupIdentifier, setSetupIdentifier] = useState('');
+  const [setupPassword, setSetupPassword] = useState('');
 
   // Sub-navigation inside Authenticated Backend
   type BackendTab = 
@@ -265,7 +173,15 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
   const [requireMfa, setRequireMfa] = useState(false);
   const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
   const [mfaCode, setMfaCode] = useState('');
-  const [debugMfaCode, setDebugMfaCode] = useState<string | null>(null);
+  const [mfaSetupRequired, setMfaSetupRequired] = useState(false);
+  const [mfaSetupData, setMfaSetupData] = useState<{
+    secret: string;
+    otpauthUrl: string;
+    recoveryCodes: string[];
+  } | null>(null);
+  const [mfaSetupCode, setMfaSetupCode] = useState('');
+  const [mfaSavedRecoveryConfirmed, setMfaSavedRecoveryConfirmed] = useState(false);
+  const [mfaSetupLoading, setMfaSetupLoading] = useState(false);
 
   // Password Reset Flow States
   const [isResettingPassword, setIsResettingPassword] = useState(false);
@@ -284,6 +200,23 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
     }
   }, [currentUser]);
 
+  // Initiate mandatory TOTP 2FA enrollment
+  const startMandatoryMfaSetup = async () => {
+    setMfaSetupLoading(true);
+    setLoginError(null);
+    const setupRes = await authService.setupMfa();
+    setMfaSetupLoading(false);
+    if (setupRes.success && setupRes.secret && setupRes.otpauthUrl) {
+      setMfaSetupData({
+        secret: setupRes.secret,
+        otpauthUrl: setupRes.otpauthUrl,
+        recoveryCodes: setupRes.recoveryCodes || []
+      });
+    } else {
+      setLoginError(setupRes.error || 'Impossible de préparer la double authentification 2FA.');
+    }
+  };
+
   // Synchronize central database session whenever modal is opened
   useEffect(() => {
     if (isOpen) {
@@ -293,36 +226,37 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
       setRequireMfa(false);
       setIsResettingPassword(false);
 
-      // Auto-synchronize any legacy local accounts from browser storage to the central backend database
-      const localAdmins = loadAllStoredAdmins();
-      if (localAdmins && localAdmins.length > 0) {
-        authService.syncLocalAccounts(localAdmins).then(() => {
-          authService.fetchAdmins().then((centralAdmins) => {
-            if (centralAdmins && centralAdmins.length > 0) {
-              setAdmins(centralAdmins);
-            }
-          });
-        });
-      }
+      authService.checkSetupStatus().then((setupNeeded) => {
+        setNeedsSetup(setupNeeded);
+      });
 
       // Verify central session token across devices & reloads
       authService.verifySession().then((session) => {
         if (session.valid && session.admin) {
           setCurrentAdmin(session.admin);
+          if (session.mfaSetupRequired) {
+            setMfaSetupRequired(true);
+            setIsAuthenticated(false);
+            void startMandatoryMfaSetup();
+            return;
+          }
+
+          setMfaSetupRequired(false);
           setIsAuthenticated(true);
           onCurrentUserChange(session.admin);
 
-          // Synchronize central admins list & audit logs once authenticated
-          authService.fetchAdmins().then((centralAdmins) => {
-            if (centralAdmins && centralAdmins.length > 0) {
-              setAdmins(centralAdmins);
-            }
-          });
-          authService.fetchAuditLogs().then((logs) => {
-            if (logs && logs.length > 0) {
-              setAuditLogs(logs);
-            }
-          });
+          if (session.admin.role === 'Super Admin' || session.admin.role === 'Store Manager') {
+            authService.fetchAdmins().then((centralAdmins) => {
+              if (centralAdmins && centralAdmins.length > 0) {
+                setAdmins(centralAdmins);
+              }
+            });
+            authService.fetchAuditLogs().then((logs) => {
+              if (logs && logs.length > 0) {
+                setAuditLogs(logs);
+              }
+            });
+          }
         }
       });
     }
@@ -360,20 +294,6 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
   const [isQuickAddingCat, setIsQuickAddingCat] = useState(false);
   const [quickCatInput, setQuickCatInput] = useState('');
 
-  // Persist Admins whenever modified
-  useEffect(() => {
-    saveStoredAdmins(admins);
-  }, [admins]);
-
-  // Persist Audit Logs whenever modified
-  useEffect(() => {
-    try {
-      localStorage.setItem(AUDIT_LOGS_STORAGE_KEY, JSON.stringify(auditLogs));
-    } catch (e) {
-      console.error('Failed to save audit logs', e);
-    }
-  }, [auditLogs]);
-
   if (!isOpen) return null;
 
   const showFeedback = (msg: string) => {
@@ -403,7 +323,7 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
     });
 
     const newEntry: AuditLogEntry = {
-      id: 'audit-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+      id: 'audit-' + Date.now() + '-' + crypto.randomUUID().slice(0, 8),
       timestamp: now.toISOString(),
       formattedTime: formatted,
       adminId: admin.id,
@@ -421,33 +341,45 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
   };
 
   // Handle Admin Login across all registered accounts via central backend
-  const executeLogin = async (userToLogin: string, passToLogin: string, isQuickLogin = false) => {
+  const executeLogin = async (userToLogin: string, passToLogin: string) => {
     setLoginError(null);
     const sanitizedUser = (userToLogin || '').trim();
     const sanitizedPass = (passToLogin || '').trim();
 
     try {
-      const res = await authService.login(sanitizedUser, sanitizedPass, isQuickLogin);
+      const res = await authService.login(sanitizedUser, sanitizedPass);
 
       if (res.requireMfa && res.mfaChallengeToken) {
         setRequireMfa(true);
         setMfaChallengeToken(res.mfaChallengeToken);
-        setDebugMfaCode(res.debugCode || null);
         setLoginError(null);
         return;
       }
 
       if (res.success && res.admin) {
         setCurrentAdmin(res.admin);
+        setLoginPassword('');
+        setLoginError(null);
+
+        if (res.mfaSetupRequired) {
+          setMfaSetupRequired(true);
+          setIsAuthenticated(false);
+          await startMandatoryMfaSetup();
+          return;
+        }
+
+        setMfaSetupRequired(false);
         setIsAuthenticated(true);
         onCurrentUserChange(res.admin);
-        setLoginError(null);
-        setLoginPassword('');
 
-        // Refresh central admins list
-        const centralAdmins = await authService.fetchAdmins();
-        if (centralAdmins && centralAdmins.length > 0) {
-          setAdmins(centralAdmins);
+        // Refresh central admins & audit logs if authorized
+        if (res.admin.role === 'Super Admin' || res.admin.role === 'Store Manager') {
+          const [centralAdmins, logs] = await Promise.all([
+            authService.fetchAdmins(),
+            authService.fetchAuditLogs()
+          ]);
+          if (centralAdmins.length > 0) setAdmins(centralAdmins);
+          if (logs.length > 0) setAuditLogs(logs);
         }
 
         showFeedback(`Bienvenue, ${res.admin.name} ! (${res.admin.role})`);
@@ -460,11 +392,84 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
     }
   };
 
+  // Handle First-Run Super Admin Setup
+  const handleBootstrapSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    if (!setupIdentifier.trim() || setupPassword.trim().length < 8) {
+      setLoginError('Veuillez saisir un identifiant et un mot de passe d\'au moins 8 caractères.');
+      return;
+    }
+
+    const res = await authService.bootstrapAdmin(setupIdentifier, setupPassword, setupName);
+    if (res.success && res.admin) {
+      setNeedsSetup(false);
+      setSetupName('');
+      setSetupIdentifier('');
+      setSetupPassword('');
+      setCurrentAdmin(res.admin);
+
+      if (res.mfaSetupRequired) {
+        setMfaSetupRequired(true);
+        setIsAuthenticated(false);
+        await startMandatoryMfaSetup();
+        return;
+      }
+
+      setMfaSetupRequired(false);
+      setIsAuthenticated(true);
+      onCurrentUserChange(res.admin);
+      const centralAdmins = await authService.fetchAdmins();
+      if (centralAdmins.length > 0) setAdmins(centralAdmins);
+      showFeedback(`Compte Super Admin créé avec succès ! Bienvenue, ${res.admin.name}`);
+    } else {
+      setLoginError(res.error || 'Erreur lors de la configuration initiale.');
+    }
+  };
+
+  // Handle Mandatory 2FA TOTP Enrollment Confirmation
+  const handleConfirmMandatoryMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    if (!mfaSavedRecoveryConfirmed) {
+      setLoginError('Veuillez confirmer avoir enregistré vos codes de secours en lieu sûr.');
+      return;
+    }
+    if (!mfaSetupCode.trim()) {
+      setLoginError('Veuillez saisir le code à 6 chiffres de votre application 2FA.');
+      return;
+    }
+
+    const res = await authService.confirmMfa(mfaSetupCode.trim());
+    if (res.success && res.admin) {
+      setCurrentAdmin(res.admin);
+      setMfaSetupRequired(false);
+      setMfaSetupData(null);
+      setMfaSetupCode('');
+      setMfaSavedRecoveryConfirmed(false);
+      setIsAuthenticated(true);
+      onCurrentUserChange(res.admin);
+
+      if (res.admin.role === 'Super Admin' || res.admin.role === 'Store Manager') {
+        const [centralAdmins, logs] = await Promise.all([
+          authService.fetchAdmins(),
+          authService.fetchAuditLogs()
+        ]);
+        if (centralAdmins.length > 0) setAdmins(centralAdmins);
+        if (logs.length > 0) setAuditLogs(logs);
+      }
+
+      showFeedback(`Double authentification 2FA activée ! Bienvenue, ${res.admin.name}`);
+    } else {
+      setLoginError(res.error || 'Code de validation 2FA incorrect.');
+    }
+  };
+
   // Handle MFA 2FA Submission
   const handleMfaSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!mfaChallengeToken || !mfaCode.trim()) {
-      setLoginError('Veuillez saisir le code MFA à 6 chiffres.');
+      setLoginError('Veuillez saisir votre code 2FA à 6 chiffres ou un code de secours.');
       return;
     }
     setLoginError(null);
@@ -478,12 +483,15 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
         setRequireMfa(false);
         setMfaChallengeToken(null);
         setMfaCode('');
-        setDebugMfaCode(null);
         setLoginPassword('');
 
-        const centralAdmins = await authService.fetchAdmins();
-        if (centralAdmins && centralAdmins.length > 0) {
-          setAdmins(centralAdmins);
+        if (res.admin.role === 'Super Admin' || res.admin.role === 'Store Manager') {
+          const [centralAdmins, logs] = await Promise.all([
+            authService.fetchAdmins(),
+            authService.fetchAuditLogs()
+          ]);
+          if (centralAdmins.length > 0) setAdmins(centralAdmins);
+          if (logs.length > 0) setAuditLogs(logs);
         }
 
         showFeedback(`Authentification 2FA réussie ! Bienvenue, ${res.admin.name}`);
@@ -508,9 +516,6 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
     const res = await authService.forgotPassword(resetIdentifier.trim());
     if (res.success) {
       setResetStatusMsg(res.message);
-      if (res.resetToken) {
-        setResetTokenInput(res.resetToken);
-      }
       setIsResetTokenStep(true);
     } else {
       setResetErrorMsg(res.message || 'Erreur lors de la demande.');
@@ -557,7 +562,7 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
 
   // Handle Logout & End Session
   const handleLogout = () => {
-    if (currentAdmin) {
+    if (currentAdmin && isAuthenticated && !mfaSetupRequired) {
       logAudit(
         'LOGOUT',
         `Déconnexion du portail d'administration`,
@@ -566,13 +571,17 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
     }
     authService.clearSession();
     setIsAuthenticated(false);
+    setMfaSetupRequired(false);
+    setMfaSetupData(null);
+    setMfaSetupCode('');
+    setMfaSavedRecoveryConfirmed(false);
     setCurrentAdmin(null);
     onCurrentUserChange(null);
     setLoginPassword('');
     setEditingProduct(null);
     setIsAddingNew(false);
     setIsManagingCategories(false);
-    setActiveBackendTab('products');
+    setActiveBackendTab('requests');
   };
 
   // Handle Modal Close (resets active state)
@@ -594,7 +603,7 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
         showFeedback(`Compte administrateur @${res.admin.username} synchronisé avec succès !`);
         return true;
       } else {
-        alert(res.error || 'Erreur lors de la création du compte.');
+        showFeedback(res.error || 'Erreur lors de la création du compte.');
         return false;
       }
     } catch {
@@ -607,11 +616,11 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
     const target = admins.find((a) => a.id === adminId);
     if (!target) return false;
     if (target.username === 'admin' || target.email.toLowerCase() === '3communesinfo@gmail.com') {
-      alert('Impossible de supprimer le Super Admin permanent (3communesinfo@gmail.com).');
+      showFeedback('Impossible de supprimer le Super Admin permanent (3communesinfo@gmail.com).');
       return false;
     }
     if (target.id === currentAdmin?.id) {
-      alert('Impossible de supprimer votre compte actuellement connecté.');
+      showFeedback('Impossible de supprimer votre compte actuellement connecté.');
       return false;
     }
 
@@ -627,7 +636,7 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
         showFeedback(`Compte administrateur @${target.username} supprimé.`);
         return true;
       } else {
-        alert(res.error || 'Erreur lors de la suppression.');
+        showFeedback(res.error || 'Erreur lors de la suppression.');
         return false;
       }
     } catch {
@@ -872,7 +881,7 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
         {/* ============================================================ */}
         {/* VIEW 1: LOCKED STATE / MULTI-ADMIN LOGIN FORM */}
         {/* ============================================================ */}
-        {!isAuthenticated ? (
+        {!isAuthenticated || mfaSetupRequired ? (
           <div className="p-5 sm:p-8 flex flex-col items-center space-y-5 max-w-xl mx-auto w-full text-center overflow-y-auto max-h-[92vh] overscroll-contain">
             
             {/* Header Badge */}
@@ -901,8 +910,120 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
               </div>
             )}
 
-            {/* 1. MFA CHALLENGE SCREEN */}
-            {requireMfa ? (
+            {/* 0. MANDATORY TOTP 2FA ENROLLMENT SCREEN */}
+            {mfaSetupRequired ? (
+              <form onSubmit={handleConfirmMandatoryMfa} className="w-full space-y-4 text-left animate-in fade-in">
+                <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-2xl text-xs space-y-1">
+                  <span className="font-bold flex items-center space-x-1.5">
+                    <Smartphone className="w-4 h-4 text-emerald-700" />
+                    <span>Activation obligatoire de la double authentification (2FA)</span>
+                  </span>
+                  <p className="text-gray-600 leading-relaxed">
+                    Pour protéger ce compte ({currentAdmin?.role}), ajoutez la clé ci-dessous dans votre application d'authentification (Google Authenticator, Authy, 1Password), conservez vos codes de secours, puis saisissez le code à 6 chiffres.
+                  </p>
+                </div>
+
+                {mfaSetupLoading || !mfaSetupData ? (
+                  <div className="p-4 bg-gray-50 border border-gray-200 rounded-xl text-xs text-center text-gray-600">
+                    Génération de votre clé TOTP chiffrée en cours...
+                  </div>
+                ) : (
+                  <>
+                    <div className="p-3.5 bg-gray-50 border border-gray-200 rounded-xl space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-gray-700">Clé secrète (Base32) :</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(mfaSetupData.secret);
+                          }}
+                          className="inline-flex items-center space-x-1 text-[11px] font-semibold text-[#3f704d] hover:underline cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>Copier</span>
+                        </button>
+                      </div>
+                      <code className="block w-full bg-white border border-gray-200 rounded-lg px-3 py-2 font-mono text-xs font-bold text-gray-900 break-all select-all">
+                        {mfaSetupData.secret}
+                      </code>
+                      <a
+                        href={mfaSetupData.otpauthUrl}
+                        className="inline-block text-[11px] font-semibold text-[#3f704d] hover:underline"
+                      >
+                        Ouvrir directement dans l'application d'authentification
+                      </a>
+                    </div>
+
+                    <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-amber-950">Codes de secours à usage unique (8 codes)</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(mfaSetupData.recoveryCodes.join('\n'));
+                          }}
+                          className="inline-flex items-center space-x-1 text-[11px] font-semibold text-amber-900 hover:underline cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>Tout copier</span>
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                        {mfaSetupData.recoveryCodes.map((rc) => (
+                          <div key={rc} className="bg-white border border-amber-200 rounded-lg px-2 py-1 text-center font-bold text-gray-900 select-all">
+                            {rc}
+                          </div>
+                        ))}
+                      </div>
+                      <label className="flex items-start space-x-2 pt-1 cursor-pointer text-[11px] text-amber-950">
+                        <input
+                          type="checkbox"
+                          checked={mfaSavedRecoveryConfirmed}
+                          onChange={(e) => setMfaSavedRecoveryConfirmed(e.target.checked)}
+                          className="mt-0.5 rounded accent-[#3f704d]"
+                        />
+                        <span>J'ai bien sauvegardé ces codes de secours en lieu sûr (affichés une seule fois).</span>
+                      </label>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        Code à 6 chiffres affiché dans votre application *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={6}
+                        placeholder="123456"
+                        value={mfaSetupCode}
+                        onChange={(e) => setMfaSetupCode(e.target.value.replace(/[^0-9]/g, ''))}
+                        className="w-full px-3.5 py-3 text-center tracking-widest font-mono text-xl font-bold bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"
+                      />
+                    </div>
+                  </>
+                )}
+
+                <div className="pt-2 space-y-2">
+                  <button
+                    type="submit"
+                    disabled={mfaSetupLoading || !mfaSetupData}
+                    className="w-full bg-[#3f704d] hover:bg-[#335c3f] disabled:opacity-50 text-white py-3.5 px-6 rounded-xl text-sm font-extrabold tracking-wide transition flex items-center justify-center space-x-2.5 shadow-md cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Activer la double authentification</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-full bg-gray-100 hover:bg-gray-200 text-gray-700 py-2.5 px-4 rounded-xl text-xs font-medium transition cursor-pointer"
+                  >
+                    Annuler et se déconnecter
+                  </button>
+                </div>
+              </form>
+            ) : requireMfa ? (
+              /* 1. MFA CHALLENGE SCREEN */
               <form onSubmit={handleMfaSubmit} className="w-full space-y-4 text-left animate-in fade-in">
                 <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-2xl text-xs space-y-1">
                   <span className="font-bold flex items-center space-x-1.5">
@@ -910,26 +1031,21 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
                     <span>Double Authentification Requise (2FA)</span>
                   </span>
                   <p className="text-gray-600 leading-relaxed">
-                    Un code de sécurité à 6 chiffres a été généré pour valider l'accès administrateur.
+                    Saisissez le code TOTP à 6 chiffres de votre application d'authentification, ou un code de secours à usage unique.
                   </p>
-                  {debugMfaCode && (
-                    <p className="text-emerald-800 font-mono font-bold pt-1">
-                      Code de vérification : {debugMfaCode}
-                    </p>
-                  )}
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Code de sécurité à 6 chiffres *
+                    Code 2FA (6 chiffres) ou code de secours *
                   </label>
                   <input
                     type="text"
                     required
-                    maxLength={6}
-                    placeholder="123456"
+                    maxLength={12}
+                    placeholder="123456 ou ABCD-EFGH"
                     value={mfaCode}
-                    onChange={(e) => setMfaCode(e.target.value.replace(/[^0-9]/g, ''))}
+                    onChange={(e) => setMfaCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))}
                     className="w-full px-3.5 py-3 text-center tracking-widest font-mono text-xl font-bold bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"
                   />
                 </div>
@@ -949,11 +1065,78 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
                       setRequireMfa(false);
                       setMfaChallengeToken(null);
                       setMfaCode('');
-                      setDebugMfaCode(null);
                     }}
                     className="w-full bg-gray-100 hover:bg-gray-200 text-gray-700 py-2.5 px-4 rounded-xl text-xs font-medium transition cursor-pointer"
                   >
                     Annuler et retourner
+                  </button>
+                </div>
+              </form>
+            ) : needsSetup ? (
+              /* 1B. FIRST-RUN SUPER ADMIN SETUP */
+              <form onSubmit={handleBootstrapSubmit} className="w-full space-y-4 text-left animate-in fade-in">
+                <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-2xl text-xs space-y-1">
+                  <span className="font-bold flex items-center space-x-1.5">
+                    <KeyRound className="w-4 h-4 text-emerald-700" />
+                    <span>Configuration initiale Super Admin</span>
+                  </span>
+                  <p className="text-gray-600 leading-relaxed">
+                    Aucun compte administrateur n'est encore configuré. Définissez votre premier accès Super Admin pour sécuriser le portail.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Nom complet</label>
+                  <input
+                    type="text"
+                    placeholder="Direction Boutique"
+                    value={setupName}
+                    onChange={(e) => setSetupName(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Identifiant ou E-mail *</label>
+                  <input
+                    type="text"
+                    required
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    placeholder="admin"
+                    value={setupIdentifier}
+                    onChange={(e) => setSetupIdentifier(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Mot de passe (min. 8 caractères) *</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    placeholder="Choisissez un mot de passe fort"
+                    value={setupPassword}
+                    onChange={(e) => setSetupPassword(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-gray-50 border border-gray-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3f704d]"
+                  />
+                </div>
+
+                <div className="pt-2 space-y-2">
+                  <button
+                    type="submit"
+                    className="w-full bg-[#3f704d] hover:bg-[#335c3f] text-white py-3.5 px-6 rounded-xl text-sm font-extrabold tracking-wide transition flex items-center justify-center space-x-2.5 shadow-md cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-emerald-200" />
+                    <span>Créer mon accès Super Admin</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleModalClose}
+                    className="w-full bg-gray-100 hover:bg-gray-200 text-gray-700 py-2.5 px-4 rounded-xl text-xs font-medium transition cursor-pointer"
+                  >
+                    Retour au site public
                   </button>
                 </div>
               </form>
@@ -1314,35 +1497,39 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
                 </span>
               </button>
 
-              <button
-                onClick={() => setActiveBackendTab('audit')}
-                className={`py-3 px-2.5 font-bold border-b-2 transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer ${
-                  activeBackendTab === 'audit'
-                    ? 'border-emerald-400 text-white'
-                    : 'border-transparent text-emerald-200/70 hover:text-white'
-                }`}
-              >
-                <History className="w-4 h-4" />
-                <span>Journal d'audit</span>
-                <span className="bg-emerald-800 text-emerald-200 px-1.5 py-0.2 rounded-full text-[10px]">
-                  {auditLogs.length}
-                </span>
-              </button>
+              {(currentAdmin?.role === 'Super Admin' || currentAdmin?.role === 'Store Manager') && (
+                <>
+                  <button
+                    onClick={() => setActiveBackendTab('audit')}
+                    className={`py-3 px-2.5 font-bold border-b-2 transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer ${
+                      activeBackendTab === 'audit'
+                        ? 'border-emerald-400 text-white'
+                        : 'border-transparent text-emerald-200/70 hover:text-white'
+                    }`}
+                  >
+                    <History className="w-4 h-4" />
+                    <span>Journal d'audit</span>
+                    <span className="bg-emerald-800 text-emerald-200 px-1.5 py-0.2 rounded-full text-[10px]">
+                      {auditLogs.length}
+                    </span>
+                  </button>
 
-              <button
-                onClick={() => setActiveBackendTab('admins')}
-                className={`py-3 px-2.5 font-bold border-b-2 transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer ${
-                  activeBackendTab === 'admins'
-                    ? 'border-emerald-400 text-white'
-                    : 'border-transparent text-emerald-200/70 hover:text-white'
-                }`}
-              >
-                <Users className="w-4 h-4" />
-                <span>Comptes</span>
-                <span className="bg-emerald-800 text-emerald-200 px-1.5 py-0.2 rounded-full text-[10px]">
-                  {admins.length}
-                </span>
-              </button>
+                  <button
+                    onClick={() => setActiveBackendTab('admins')}
+                    className={`py-3 px-2.5 font-bold border-b-2 transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer ${
+                      activeBackendTab === 'admins'
+                        ? 'border-emerald-400 text-white'
+                        : 'border-transparent text-emerald-200/70 hover:text-white'
+                    }`}
+                  >
+                    <Users className="w-4 h-4" />
+                    <span>Comptes</span>
+                    <span className="bg-emerald-800 text-emerald-200 px-1.5 py-0.2 rounded-full text-[10px]">
+                      {admins.length}
+                    </span>
+                  </button>
+                </>
+              )}
 
               {currentAdmin?.role === 'Super Admin' && (
                 <button
@@ -1454,16 +1641,13 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
               {/* ============================================================ */}
               {/* TAB: AUDIT TRAIL & ACTIVITY LOG */}
               {/* ============================================================ */}
-              {activeBackendTab === 'audit' && (
+              {activeBackendTab === 'audit' && (currentAdmin?.role === 'Super Admin' || currentAdmin?.role === 'Store Manager') && (
                 <AuditTrailView
                   logs={auditLogs}
                   admins={admins}
                   onClearLogs={() => {
                     setAuditLogs([]);
-                    try {
-                      localStorage.removeItem(AUDIT_LOGS_STORAGE_KEY);
-                    } catch {}
-                    showFeedback('Audit trail cleared.');
+                    showFeedback('Affichage du journal effacé.');
                   }}
                 />
               )}
@@ -1471,7 +1655,7 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
               {/* ============================================================ */}
               {/* TAB 3: ADMIN ACCOUNTS & PERMISSIONS */}
               {/* ============================================================ */}
-              {activeBackendTab === 'admins' && (
+              {activeBackendTab === 'admins' && (currentAdmin?.role === 'Super Admin' || currentAdmin?.role === 'Store Manager') && (
                 <AdminAccountsView
                   admins={admins}
                   currentAdmin={currentAdmin}
@@ -1562,6 +1746,12 @@ export const ProductBackendModal: React.FC<ProductBackendModalProps> = ({
               {activeBackendTab === 'security' && (
                 <AdminSecurityView
                   adminRole={currentAdmin?.role || 'Super Admin'}
+                  currentAdmin={currentAdmin}
+                  onAdminUpdated={(updated) => {
+                    setCurrentAdmin(updated);
+                    onCurrentUserChange(updated);
+                    setAdmins((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+                  }}
                   showFeedback={showFeedback}
                   logAuditAction={(action, summary, details) => logAudit(action as AuditActionType, summary, details)}
                 />

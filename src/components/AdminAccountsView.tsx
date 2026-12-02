@@ -278,7 +278,7 @@ export const AdminAccountsView: React.FC<AdminAccountsViewProps> = ({
 
               <div>
                 <label className="block font-semibold text-gray-700 mb-1">
-                  Mot de passe (min 6 caractères) *
+                  Mot de passe (min 8 caractères) *
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 absolute left-3 top-2.5 text-gray-400" />

@@ -205,11 +205,11 @@ export const Footer: React.FC<FooterProps> = ({ setActiveTab, onOpenBackend, sto
           <div>
             © {new Date().getFullYear()} <strong>3 COMMUNES INFORMATIQUE</strong>. Tous droits réservés.
           </div>
-          <div className="flex items-center space-x-4 text-[11px]">
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-center">
             <span>4-6 bd de la Boissière, 93230 Romainville</span>
-            <span>•</span>
+            <span className="hidden sm:inline">•</span>
             <span>01.43.93.16.79</span>
-            <span>•</span>
+            <span className="hidden sm:inline">•</span>
             <span>3communesinfo@gmail.com</span>
           </div>
         </div>

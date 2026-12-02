@@ -108,24 +108,32 @@ export const AuditTrailView: React.FC<AuditTrailViewProps> = ({
     };
   }, [logs]);
 
-  // Export to CSV
+  // Export to CSV with spreadsheet formula-injection neutralization
   const handleExportCSV = () => {
     if (logs.length === 0) return;
+    const csvCell = (raw: unknown): string => {
+      let val = String(raw ?? '').replace(/\r\n/g, ' ').replace(/[\r\n]/g, ' ');
+      if (/^[\s\t\r]*[=+\-@]/.test(val)) {
+        val = "'" + val;
+      }
+      return `"${val.replace(/"/g, '""')}"`;
+    };
+
     const headers = ['ID', 'Date & Heure', 'Horodatage (ISO)', 'Identifiant Admin', 'Nom Admin', 'Rôle Admin', 'Action', 'Résumé', 'Article cible', 'Détails'];
-    const rows = logs.map(l => [
-      `"${l.id}"`,
-      `"${l.formattedTime}"`,
-      `"${l.timestamp}"`,
-      `"${l.adminUsername}"`,
-      `"${l.adminName.replace(/"/g, '""')}"`,
-      `"${l.adminRole}"`,
-      `"${l.action}"`,
-      `"${l.summary.replace(/"/g, '""')}"`,
-      `"${(l.targetItemName || '').replace(/"/g, '""')}"`,
-      `"${(l.details || '').replace(/"/g, '""')}"`
+    const rows = logs.map((l) => [
+      csvCell(l.id),
+      csvCell(l.formattedTime),
+      csvCell(l.timestamp),
+      csvCell(l.adminUsername),
+      csvCell(l.adminName),
+      csvCell(l.adminRole),
+      csvCell(l.action),
+      csvCell(l.summary),
+      csvCell(l.targetItemName || ''),
+      csvCell(l.details || '')
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);

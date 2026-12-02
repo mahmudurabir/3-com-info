@@ -52,7 +52,9 @@ export const PrintAndDocumentHub: React.FC<PrintAndDocumentHubProps> = ({ pricin
   const grandTotal = printTotal + laminationTotal + scanTotal + faxTotal;
 
   const handleGenerateTicket = () => {
-    const code = Math.floor(1000 + Math.random() * 9000).toString();
+    const randArr = new Uint32Array(1);
+    crypto.getRandomValues(randArr);
+    const code = String(1000 + (randArr[0] % 9000));
     setOrderCode(code);
   };
 

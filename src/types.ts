@@ -68,6 +68,7 @@ export interface CustomerRequest {
   date: string;
   status: 'new' | 'contacted' | 'completed' | 'cancelled';
   channel: 'web' | 'whatsapp' | 'email';
+  createdByUserId?: string;
 }
 
 export type ActiveTab = 'home' | 'money' | 'accessories' | 'services' | 'repairs' | 'print';
@@ -85,6 +86,7 @@ export interface AdminAccount {
   createdAt: string;
   lastLoginAt?: string;
   status: 'active' | 'suspended';
+  mfaEnabled?: boolean;
 }
 
 export type AuditActionType =
@@ -104,6 +106,8 @@ export type AuditActionType =
   | 'UPDATE_MONEY_SETTINGS'
   | 'UPDATE_SLIDER'
   | 'UPDATE_STORE_SETTINGS'
+  | 'BACKUP_CREATED'
+  | 'BACKUP_RESTORED'
   | 'RESET_SYSTEM';
 
 export interface RepairServiceTariff {
@@ -180,50 +184,5 @@ export interface AuditLogEntry {
   targetItemName?: string;
 }
 
-export const INITIAL_ADMIN_ACCOUNTS: AdminAccount[] = [
-  {
-    id: 'admin-1',
-    username: 'admin',
-    name: 'Direction Boutique',
-    email: '3communesinfo@gmail.com',
-    role: 'Super Admin',
-    password: 'admin3communes',
-    avatarColor: '#3f704d',
-    createdAt: '2026-01-01T08:00:00.000Z',
-    status: 'active'
-  },
-  {
-    id: 'admin-safayet',
-    username: 'safayetsharif5',
-    name: 'Safayet Sharif',
-    email: 'safayetsharif5@gmail.com',
-    role: 'Super Admin',
-    password: 'admin3communes',
-    avatarColor: '#1e3a24',
-    createdAt: '2026-01-01T08:00:00.000Z',
-    status: 'active'
-  },
-  {
-    id: 'admin-2',
-    username: 'manager',
-    name: 'Marc Lefebvre',
-    email: 'manager@3communes.fr',
-    role: 'Store Manager',
-    password: 'manager3communes',
-    avatarColor: '#2563eb',
-    createdAt: '2026-02-15T09:30:00.000Z',
-    status: 'active'
-  },
-  {
-    id: 'admin-3',
-    username: 'staff',
-    name: 'Saïd - Atelier SAV',
-    email: 'tech@3communes.fr',
-    role: 'Staff',
-    password: 'staff3communes',
-    avatarColor: '#d97706',
-    createdAt: '2026-03-10T11:15:00.000Z',
-    status: 'active'
-  }
-];
-
+// Admin accounts are managed exclusively on the server database (never shipped in client bundles)
+export const INITIAL_ADMIN_ACCOUNTS: AdminAccount[] = [];

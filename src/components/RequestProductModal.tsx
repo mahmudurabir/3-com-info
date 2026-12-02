@@ -66,7 +66,9 @@ export const RequestProductModal: React.FC<RequestProductModalProps> = ({
     if (!productName.trim()) return;
     const msg = encodeURIComponent(buildMessage());
     window.open(`https://wa.me/33758464762?text=${msg}`, '_blank');
-    const ticketId = 'REQ-WA-' + Math.floor(1000 + Math.random() * 9000);
+    const randWa = new Uint32Array(1);
+    crypto.getRandomValues(randWa);
+    const ticketId = 'REQ-WA-' + String(1000 + (randWa[0] % 9000));
     setSubmittedTicket(ticketId);
 
     if (onSaveRequest) {
@@ -90,7 +92,9 @@ export const RequestProductModal: React.FC<RequestProductModalProps> = ({
     const subject = encodeURIComponent(`Demande de produit : ${productName} (3 Communes Informatique)`);
     const body = encodeURIComponent(buildMessage());
     window.location.href = `mailto:3communesinfo@gmail.com?subject=${subject}&body=${body}`;
-    const ticketId = 'REQ-ML-' + Math.floor(1000 + Math.random() * 9000);
+    const randMl = new Uint32Array(1);
+    crypto.getRandomValues(randMl);
+    const ticketId = 'REQ-ML-' + String(1000 + (randMl[0] % 9000));
     setSubmittedTicket(ticketId);
 
     if (onSaveRequest) {
@@ -111,7 +115,9 @@ export const RequestProductModal: React.FC<RequestProductModalProps> = ({
   const handleOnlineSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!productName.trim() || !customerContact.trim()) return;
-    const ticketId = 'DEM-' + Math.floor(100000 + Math.random() * 900000);
+    const randWeb = new Uint32Array(1);
+    crypto.getRandomValues(randWeb);
+    const ticketId = 'DEM-' + String(100000 + (randWeb[0] % 900000));
     setSubmittedTicket(ticketId);
 
     if (onSaveRequest) {

@@ -81,11 +81,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   const whatsappClean = (storeSettings?.whatsapp || '33758464762').replace(/[^0-9]/g, '');
 
   return (
-    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-emerald-100">
+    <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-emerald-100">
       
-      {/* Top Bar */}
-      <div className="bg-emerald-50/90 text-emerald-950 text-xs py-2 px-3 sm:px-6 border-b border-emerald-100/80">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+      {/* Top Bar (desktop/tablet only; mobile shows compact Phone + WhatsApp icons beside Menu) */}
+      <div className="hidden sm:block bg-emerald-50/90 text-emerald-950 text-xs py-2 px-3 sm:px-6 border-b border-emerald-100/80">
+        <div className="max-w-7xl mx-auto hidden sm:flex flex-wrap items-center justify-between gap-2">
           
           {/* Status & Address */}
           <div className="flex items-center space-x-3 overflow-hidden text-[11px] sm:text-xs">
@@ -155,31 +155,31 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Main Navbar */}
       <div className="max-w-7xl mx-auto px-3 sm:px-6">
-        <div className="flex items-center justify-between gap-3 xl:gap-5 h-16 sm:h-20">
+        <div className="flex items-center justify-between gap-2 sm:gap-3 xl:gap-5 h-14 sm:h-20">
           
-          {/* Logo and Brand Title - Protected with shrink-0 so menu never overlaps or hides it */}
-          <div className="flex items-center shrink-0 pr-2">
+          {/* Logo and Brand Title - Compact on mobile so Phone, WhatsApp & Menu fit cleanly */}
+          <div className="flex items-center min-w-0 pr-1 sm:pr-2">
             <div 
               onClick={() => handleNavClick('home')}
-              className="flex items-center space-x-2 sm:space-x-3 cursor-pointer group select-none"
+              className="flex items-center space-x-1.5 sm:space-x-3 cursor-pointer group select-none min-w-0"
             >
               <img 
                 src="/assets/logo.svg" 
                 alt="3 Communes Informatique" 
-                className="w-9 h-9 sm:w-11 sm:h-11 object-contain shrink-0 group-hover:scale-105 transition-transform duration-200" 
+                className="w-7 h-7 sm:w-11 sm:h-11 object-contain shrink-0 group-hover:scale-105 transition-transform duration-200" 
               />
 
               {/* Refined Responsive Typography for 3 Communes Informatique */}
-              <div className="flex flex-col justify-center">
+              <div className="flex flex-col justify-center min-w-0">
                 <div className="flex items-baseline space-x-1 sm:space-x-1.5 leading-none">
-                  <span className="font-semibold text-base sm:text-lg lg:text-xl tracking-tight text-emerald-800 group-hover:text-emerald-900 transition-colors whitespace-nowrap">
+                  <span className="font-semibold text-[13px] sm:text-lg lg:text-xl tracking-tight text-emerald-800 group-hover:text-emerald-900 transition-colors whitespace-nowrap">
                     3 Communes
                   </span>
-                  <span className="font-normal text-xs sm:text-sm lg:text-base tracking-normal text-gray-700 group-hover:text-gray-900 transition-colors whitespace-nowrap">
+                  <span className="font-normal text-[11px] sm:text-sm lg:text-base tracking-normal text-gray-700 group-hover:text-gray-900 transition-colors whitespace-nowrap">
                     Informatique
                   </span>
                 </div>
-                <span className="text-[9px] sm:text-[10px] font-normal tracking-[0.14em] sm:tracking-[0.16em] text-emerald-700/80 uppercase mt-0.5 whitespace-nowrap">
+                <span className="text-[8px] sm:text-[10px] font-normal tracking-[0.08em] sm:tracking-[0.16em] text-emerald-700/80 uppercase mt-0.5 whitespace-nowrap">
                   Paris • Romainville
                 </span>
               </div>
@@ -237,8 +237,28 @@ export const Navbar: React.FC<NavbarProps> = ({
             })}
           </nav>
 
-          {/* Mobile Menu & Refined Home Button */}
+          {/* Mobile Contact Icons + Menu */}
           <div className="flex items-center space-x-1.5 sm:space-x-2 xl:hidden shrink-0">
+            <a
+              href={`tel:${phoneClean}`}
+              aria-label={`Appeler ${storeSettings?.phone || '01.43.93.16.79'}`}
+              title={`Appeler ${storeSettings?.phone || '01.43.93.16.79'}`}
+              className="sm:hidden p-2 rounded-xl bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200 transition flex items-center justify-center"
+            >
+              <Phone className="w-4 h-4" />
+            </a>
+
+            <a
+              href={`https://wa.me/${whatsappClean}`}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="Contacter sur WhatsApp"
+              title="Contacter sur WhatsApp"
+              className="sm:hidden p-2 rounded-xl bg-[#3f704d] hover:bg-[#335c3f] text-white transition flex items-center justify-center antialiased"
+            >
+              <WhatsAppIcon className="w-4 h-4" />
+            </a>
+
             <button
               onClick={() => handleNavClick('home')}
               className={`hidden sm:flex px-3 py-1.5 rounded-xl text-xs transition items-center space-x-1.5 cursor-pointer ${
@@ -256,7 +276,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               className="p-2 sm:p-2.5 rounded-xl bg-emerald-50 text-emerald-900 hover:bg-emerald-100 border border-emerald-200 focus:outline-none cursor-pointer flex items-center space-x-1"
               aria-label="Toggle Navigation Menu"
             >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              {mobileMenuOpen ? <X className="w-4 h-4 sm:w-5 sm:h-5" /> : <Menu className="w-4 h-4 sm:w-5 sm:h-5" />}
               <span className="text-[11px] font-semibold text-emerald-900 sm:hidden pr-0.5">Menu</span>
             </button>
           </div>

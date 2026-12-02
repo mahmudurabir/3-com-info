@@ -199,19 +199,13 @@ export const ServicesSlider: React.FC<ServicesSliderProps> = ({ setActiveTab, sl
     setCurrentIndex(index);
   };
 
+  const openServiceTab = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleSlideClick = () => {
-    if (currentSlide.actionText.toLowerCase().includes('whatsapp')) {
-      const url = `https://wa.me/33758464762?text=${encodeURIComponent(
-        `Bonjour 3 Communes Informatique, je vous contacte concernant votre service : ${currentSlide.title}`
-      )}`;
-      const link = document.createElement('a');
-      link.href = url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.click();
-      return;
-    }
-    setActiveTab(currentSlide.actionTab);
+    openServiceTab(currentSlide.actionTab);
   };
 
   // Autoplay management (3000ms interval)
@@ -381,16 +375,16 @@ export const ServicesSlider: React.FC<ServicesSliderProps> = ({ setActiveTab, sl
         </div>
 
         {/* BOTTOM CONTROLS & DOTS BAR: Sleek, high-contrast, never blocks slide graphic */}
-        <div className="p-3 sm:p-3.5 bg-emerald-950/90 backdrop-blur-md border-t border-emerald-800/60 flex items-center justify-between gap-3 text-white">
-          <div className="flex items-center space-x-2 text-xs text-emerald-200 font-medium">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span className="font-bold text-white">{currentSlide.number}</span>
-            <span className="text-emerald-400">•</span>
-            <span className="truncate max-w-[170px] sm:max-w-md font-semibold text-white">{currentSlide.title}</span>
+        <div className="p-3 sm:p-3.5 bg-emerald-950/90 backdrop-blur-md border-t border-emerald-800/60 flex items-center justify-between gap-2 sm:gap-3 text-white">
+          <div className="flex items-center space-x-2 text-xs text-emerald-200 font-medium min-w-0 flex-1">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+            <span className="font-bold text-white shrink-0">{currentSlide.number}</span>
+            <span className="text-emerald-400 shrink-0">•</span>
+            <span className="truncate font-semibold text-white">{currentSlide.title}</span>
           </div>
 
           {/* Dots Indicator */}
-          <div className="flex items-center space-x-1.5">
+          <div className="flex items-center space-x-1.5 shrink-0">
             {activeSlidesList.map((slide, idx) => (
               <button
                 key={slide.id}
@@ -423,7 +417,7 @@ export const ServicesSlider: React.FC<ServicesSliderProps> = ({ setActiveTab, sl
         </div>
       </div>
 
-      {/* USER CHOOSER BAR: Clean Interactive Selector Cards below banner */}
+      {/* USER CHOOSER BAR: Interactive Service Menu directly above the map section */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-1">
         {activeSlidesList.map((slide, idx) => {
           const isSelected = currentIndex === idx;
@@ -431,23 +425,28 @@ export const ServicesSlider: React.FC<ServicesSliderProps> = ({ setActiveTab, sl
             <button
               key={slide.id}
               type="button"
-              onClick={() => goToSlide(idx)}
-              className={`p-3 rounded-2xl border text-left transition-all duration-200 flex flex-col justify-between cursor-pointer ${
+              onClick={() => {
+                goToSlide(idx);
+                openServiceTab(slide.actionTab);
+              }}
+              className={`min-w-0 w-full overflow-hidden p-2.5 sm:p-3 rounded-2xl border text-left transition-all duration-200 flex flex-col justify-between cursor-pointer group/card ${
                 isSelected
                   ? 'border-[#3f704d] bg-emerald-50/90 ring-2 ring-[#3f704d]/25 shadow-xs'
-                  : 'border-gray-200 bg-white hover:border-emerald-200 hover:bg-emerald-50/30'
+                  : 'border-gray-200 bg-white hover:border-emerald-300 hover:bg-emerald-50/40'
               }`}
+              title={`Ouvrir : ${slide.title}`}
             >
               <div className="flex items-center justify-between w-full mb-1.5">
-                <div className={`p-1.5 rounded-lg ${isSelected ? 'bg-[#3f704d] text-white' : 'bg-emerald-50 text-emerald-800'}`}>
+                <div className={`p-1.5 rounded-lg shrink-0 ${isSelected ? 'bg-[#3f704d] text-white' : 'bg-emerald-50 text-emerald-800 group-hover/card:bg-[#3f704d] group-hover/card:text-white transition-colors'}`}>
                   {slide.icon}
                 </div>
-                <span className={`text-[10px] font-bold ${isSelected ? 'text-[#3f704d]' : 'text-gray-400'}`}>
-                  {slide.number}
+                <span className={`text-[10px] font-bold flex items-center space-x-1 shrink-0 ${isSelected ? 'text-[#3f704d]' : 'text-gray-400 group-hover/card:text-[#3f704d]'}`}>
+                  <span>{slide.number}</span>
+                  <ArrowRight className="w-3 h-3" />
                 </span>
               </div>
-              <div className="space-y-0.5">
-                <p className={`text-xs font-bold leading-tight ${isSelected ? 'text-emerald-950 font-extrabold' : 'text-gray-800'}`}>
+              <div className="space-y-0.5 min-w-0 w-full">
+                <p className={`text-[11px] sm:text-xs font-bold leading-snug break-words ${isSelected ? 'text-emerald-950 font-extrabold' : 'text-gray-800'}`}>
                   {slide.title}
                 </p>
                 <p className="text-[10px] text-gray-500 truncate">

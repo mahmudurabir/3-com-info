@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { readDatabase, writeDatabase, normalizeIdentifier } from './centralDb';
 import { AdminAccount } from '../types';
@@ -27,49 +28,35 @@ export async function hashPassword(plainText: string): Promise<string> {
 }
 
 /**
- * Verify password against bcrypt hash or fallback
+ * Verify password strictly against bcrypt hash (zero plaintext fallback)
  */
-export async function comparePassword(plainText: string, hashedOrPlain: string): Promise<boolean> {
-  if (!plainText || !hashedOrPlain) return false;
-
-  if (/^\$2[aby]\$\d{2}\$/.test(hashedOrPlain)) {
-    return bcrypt.compare(plainText, hashedOrPlain);
+export async function comparePassword(plainText: string, storedHash: string): Promise<boolean> {
+  if (!plainText || !storedHash || !/^\$2[aby]\$\d{2}\$/.test(storedHash)) {
+    return false;
   }
-
-  // Direct trimmed fallback for legacy seeds during migration
-  return plainText.trim() === hashedOrPlain.trim();
+  return bcrypt.compare(plainText, storedHash);
 }
 
 /**
- * Query database using $or equivalent: matches either username or email
+ * Query database using exact normalized match on username or email
  */
 export function findUserByOrQuery(rawIdentifier: string): AdminAccount | null {
   const db = readDatabase();
   const sanitized = normalizeIdentifier(rawIdentifier);
+  if (!sanitized) return null;
 
   const matched = db.admins.find((user) => {
     const u = user.username.trim().toLowerCase();
     const e = (user.email || '').trim().toLowerCase();
-    const cleanSansAt = sanitized.startsWith('@') ? sanitized.slice(1) : sanitized;
-
-    const matchUsername = u === sanitized || u === cleanSansAt;
-    const matchEmail = e === sanitized;
-    const matchPrefix = sanitized.includes('@') && (u === sanitized.split('@')[0] || e === sanitized);
-    
-    // Safayet Sharif resolution
-    const matchSafayet = 
-      (u === 'safayetsharif5' || e === 'safayetsharif5@gmail.com') &&
-      (sanitized.includes('safayet') || sanitized.includes('sharif'));
-
-    return matchUsername || matchEmail || matchPrefix || matchSafayet;
+    return u === sanitized || e === sanitized;
   });
 
   return matched || null;
 }
 
 /**
- * Create/register new user with sanitized identifiers, role assignment, and bcrypt hashing
- * Strictly prevents privilege escalation on public registration.
+ * Create/register admin or bootstrap first Super Admin cleanly.
+ * Never overwrites existing accounts and never elevates public signups.
  */
 export async function registerUser(params: {
   identifier: string;
@@ -77,8 +64,9 @@ export async function registerUser(params: {
   name?: string;
   role?: string;
   isInternalAdminCreation?: boolean;
+  isBootstrap?: boolean;
 }): Promise<{ user?: AdminAccount; error?: string }> {
-  const { identifier, password, isInternalAdminCreation } = params;
+  const { identifier, password, isInternalAdminCreation, isBootstrap } = params;
 
   if (!identifier || !password) {
     return { error: 'Identifiant et mot de passe requis.' };
@@ -87,7 +75,6 @@ export async function registerUser(params: {
   const sanitizedIdentifier = normalizeIdentifier(identifier);
   const trimmedPassword = password.trim();
 
-  // Strong password policy: at least 8 characters
   if (trimmedPassword.length < 8) {
     return { error: 'Le mot de passe doit comporter au moins 8 caractères pour des raisons de sécurité.' };
   }
@@ -99,56 +86,35 @@ export async function registerUser(params: {
   username = username.replace(/[^a-z0-9_.-]/g, '');
 
   if (!username) {
-    return { error: 'Format d\'identifiant invalide.' };
+    return { error: "Format d'identifiant invalide." };
   }
 
-  // Check uniqueness
   const db = readDatabase();
-  const existingUser = db.admins.find((a) => 
-    a.username.toLowerCase() === username.toLowerCase() || 
-    (a.email && a.email.toLowerCase() === email.toLowerCase())
+  const existingUser = db.admins.find(
+    (a) =>
+      a.username.toLowerCase() === username.toLowerCase() ||
+      (a.email && a.email.toLowerCase() === email.toLowerCase())
   );
 
   if (existingUser) {
-    // If Safayet Sharif is registering or updating their password from mobile or PC
-    const isSafayet = 
-      existingUser.username.toLowerCase() === 'safayetsharif5' || 
-      (existingUser.email && existingUser.email.toLowerCase() === 'safayetsharif5@gmail.com') ||
-      sanitizedIdentifier.includes('safayet') ||
-      sanitizedIdentifier.includes('sharif');
-
-    if (isSafayet) {
-      const hashedPassword = await hashPassword(trimmedPassword);
-      existingUser.password = hashedPassword;
-      if (params.name?.trim()) existingUser.name = params.name.trim();
-      existingUser.role = 'Super Admin';
-      existingUser.status = 'active';
-      writeDatabase(db);
-      return { user: existingUser };
-    }
-
     return { error: `Un compte existe déjà avec l'identifiant ou l'e-mail "${sanitizedIdentifier}".` };
   }
 
-  // Prevent privilege escalation: public registrations cannot self-assign administrative roles
   let assignedRole: AdminAccount['role'] = 'Staff';
-  if (isInternalAdminCreation) {
+  if (isBootstrap && db.admins.length === 0) {
+    assignedRole = 'Super Admin';
+  } else if (isInternalAdminCreation) {
     if (params.role === 'Store Manager' || params.role === 'Super Admin' || params.role === 'Staff') {
       assignedRole = params.role;
     }
   } else {
-    // Public registration
-    if (sanitizedIdentifier.includes('safayetsharif5')) {
-      assignedRole = 'Super Admin';
-    } else {
-      assignedRole = 'Staff';
-    }
+    return { error: 'La création de comptes est réservée au Super Admin.' };
   }
 
   const hashedPassword = await hashPassword(trimmedPassword);
 
   const newUser: AdminAccount = {
-    id: 'user-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+    id: `user-${crypto.randomUUID()}`,
     username,
     email,
     name: params.name?.trim() || (isEmail ? username : sanitizedIdentifier),
@@ -156,7 +122,8 @@ export async function registerUser(params: {
     password: hashedPassword,
     avatarColor: assignedRole === 'Super Admin' ? '#1e3a24' : '#3f704d',
     createdAt: new Date().toISOString(),
-    status: 'active'
+    status: 'active',
+    mfaEnabled: false
   };
 
   db.admins.push(newUser);

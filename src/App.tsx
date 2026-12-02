@@ -28,7 +28,6 @@ import {
   INITIAL_STORE_SETTINGS,
   INITIAL_SLIDER_ITEMS 
 } from './data/initialSystemSettings';
-import { INITIAL_CUSTOMER_REQUESTS } from './data/initialCustomerRequests';
 import { Navbar } from './components/Navbar';
 import { HomeHero } from './components/HomeHero';
 import { MoneyTransferView } from './components/MoneyTransferView';
@@ -82,20 +81,53 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [currentAdminUser, setCurrentAdminUser] = useState<AdminAccount | null>(null);
+  const isPreviewHost =
+    typeof window !== 'undefined' &&
+    /^ais-(dev|pre)-.*\.run\.app$/i.test(window.location.hostname);
+
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
+  const [mapsLoadEnabled, setMapsLoadEnabled] = useState<boolean>(() => {
+    if (!isPreviewHost) return true;
+    try {
+      return window.sessionStorage.getItem('gmp_preview_map_enabled') === '1';
+    } catch {
+      return false;
+    }
+  });
   const mapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
 
-  // Listen for Google Maps Platform quota / auth failures globally
+  // Listen for Google Maps Platform quota / auth failures & on-demand preview load requests
   useEffect(() => {
     const handleQuotaExceeded = () => setMapsQuotaExceeded(true);
+    const handleRequestLoad = () => {
+      const scrollY = window.scrollY;
+      setMapsLoadEnabled(true);
+      requestAnimationFrame(() => {
+        window.scrollTo(0, scrollY);
+      });
+    };
+    const handleAuthFailure = () => {
+      try {
+        window.sessionStorage.removeItem('gmp_preview_map_enabled');
+      } catch {}
+    };
     window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+    window.addEventListener('gmp-request-load', handleRequestLoad);
+    window.addEventListener('gmp-auth-failure', handleAuthFailure);
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+      window.removeEventListener('gmp-request-load', handleRequestLoad);
+      window.removeEventListener('gmp-auth-failure', handleAuthFailure);
+    };
   }, []);
 
-  // Restore session automatically across page refresh & navigation via HttpOnly cookie
+  // Purge any legacy browser-cached customer requests PII & verify HttpOnly admin session
   useEffect(() => {
+    try {
+      localStorage.removeItem(REQUESTS_STORAGE_KEY);
+    } catch {}
     authService.verifySession().then((res) => {
-      if (res.valid && res.admin) {
+      if (res.valid && res.admin && !res.mfaSetupRequired) {
         setCurrentAdminUser(res.admin);
       }
     });
@@ -212,17 +244,8 @@ export default function App() {
     return INITIAL_STORE_SETTINGS;
   });
 
-  // Customer Inquiries & Orders Inbox State (Persisted in localStorage)
-  const [customerRequests, setCustomerRequests] = useState<CustomerRequest[]>(() => {
-    try {
-      const saved = localStorage.getItem(REQUESTS_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return INITIAL_CUSTOMER_REQUESTS;
-  });
+  // Customer Inquiries & Orders Inbox State (Authenticated admin sessions only; never cached in localStorage)
+  const [customerRequests, setCustomerRequests] = useState<CustomerRequest[]>([]);
 
   const [buyingProduct, setBuyingProduct] = useState<Product | null>(null);
   const [orderConfirmation, setOrderConfirmation] = useState<OrderConfirmation | null>(null);
@@ -235,19 +258,36 @@ export default function App() {
   const knownRequestIdsRef = useRef<Set<string>>(new Set(customerRequests.map((r) => r.id)));
   const hasSyncedServerRef = useRef<boolean>(false);
 
-  const triggerIncomingNotification = useCallback((req: CustomerRequest) => {
-    setIncomingNotification(req);
-    playOrderChime();
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      try {
-        new Notification('Nouvelle demande client — 3 Communes', {
-          body: `${req.customerName} • ${req.title}${req.customerLocation ? ` (${req.customerLocation})` : ''}`
-        });
-      } catch {
-        // Ignore browser notification failure
+  const triggerIncomingNotification = useCallback(
+    (req: CustomerRequest) => {
+      if (!currentAdminUser) return;
+      setIncomingNotification(req);
+      playOrderChime();
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification('Nouvelle demande client — 3 Communes', {
+            body: `${req.customerName} • ${req.title}${req.customerLocation ? ` (${req.customerLocation})` : ''}`
+          });
+        } catch {
+          // Ignore browser notification failure
+        }
       }
+    },
+    [currentAdminUser]
+  );
+
+  // Clear admin toast & CRM memory immediately on logout
+  useEffect(() => {
+    if (!currentAdminUser) {
+      setIncomingNotification(null);
+      setCustomerRequests([]);
+      knownRequestIdsRef.current.clear();
+      hasSyncedServerRef.current = false;
+      try {
+        localStorage.removeItem(REQUESTS_STORAGE_KEY);
+      } catch {}
     }
-  }, []);
+  }, [currentAdminUser]);
 
   // Auto-hide notification toast after 12 seconds
   useEffect(() => {
@@ -261,7 +301,7 @@ export default function App() {
     async (notifyOnNew: boolean) => {
       if (!currentAdminUser) return;
       const serverReqs = await authService.fetchCrmRequests();
-      if (!Array.isArray(serverReqs) || serverReqs.length === 0) {
+      if (!Array.isArray(serverReqs)) {
         hasSyncedServerRef.current = true;
         return;
       }
@@ -277,14 +317,7 @@ export default function App() {
 
       serverReqs.forEach((r) => knownRequestIdsRef.current.add(r.id));
       hasSyncedServerRef.current = true;
-
-      setCustomerRequests((prev) => {
-        const serverIds = new Set(serverReqs.map((r) => r.id));
-        const pendingLocal = prev.filter(
-          (p) => !serverIds.has(p.id) && !INITIAL_CUSTOMER_REQUESTS.some((init) => init.id === p.id)
-        );
-        return [...serverReqs, ...pendingLocal];
-      });
+      setCustomerRequests(serverReqs);
     },
     [currentAdminUser, triggerIncomingNotification]
   );
@@ -310,14 +343,7 @@ export default function App() {
     setIsRequestModalOpen(true);
   };
 
-  // Sync customer requests to localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(customerRequests));
-    } catch (e) {
-      console.error('Failed to save customer requests', e);
-    }
-  }, [customerRequests]);
+  // Note: customerRequests are fetched only for authenticated admins and never persisted in localStorage.
 
   // Sync categories to localStorage
   useEffect(() => {
@@ -455,12 +481,14 @@ export default function App() {
   };
 
   const handleAddCustomerRequest = (newReq: CustomerRequest) => {
-    knownRequestIdsRef.current.add(newReq.id);
-    setCustomerRequests((prev) => [newReq, ...prev.filter((r) => r.id !== newReq.id)]);
-    triggerIncomingNotification(newReq);
+    if (currentAdminUser) {
+      knownRequestIdsRef.current.add(newReq.id);
+      setCustomerRequests((prev) => [newReq, ...prev.filter((r) => r.id !== newReq.id)]);
+      triggerIncomingNotification(newReq);
+    }
 
     void authService.submitCustomerRequest(newReq).then((res) => {
-      if (res.success && res.request) {
+      if (currentAdminUser && res.success && res.request) {
         knownRequestIdsRef.current.add(res.request.id);
         setCustomerRequests((prev) =>
           prev.map((r) => (r.id === newReq.id ? res.request! : r))
@@ -513,7 +541,7 @@ export default function App() {
   };
 
   const appContent = (
-    <div className="min-h-screen flex flex-col bg-white text-gray-900 font-sans selection:bg-[#3f704d] selection:text-white">
+    <div className="min-h-screen flex flex-col bg-white text-gray-900 font-sans selection:bg-[#3f704d] selection:text-white overflow-x-clip">
       {mapsQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
@@ -661,8 +689,8 @@ export default function App() {
         onCurrentUserChange={setCurrentAdminUser}
       />
 
-      {/* Live Incoming Order / CRM Notification Toast */}
-      {incomingNotification && (
+      {/* Live Incoming Order / CRM Notification Toast (Admins only) */}
+      {currentAdminUser && incomingNotification && (
         <div
           role="status"
           aria-live="polite"
@@ -732,13 +760,19 @@ export default function App() {
     </div>
   );
 
-  if (mapsApiKey) {
+  const handleMapsProviderError = useCallback(() => {
+    (window as typeof window & { __gmpAuthFailureCode?: string }).__gmpAuthFailureCode = 'LoadError';
+    window.dispatchEvent(new CustomEvent('gmp-auth-failure', { detail: { code: 'LoadError' } }));
+  }, []);
+
+  if (mapsApiKey && mapsLoadEnabled) {
     return (
       <APIProvider
         apiKey={mapsApiKey}
         libraries={['marker']}
         language="fr"
         region="FR"
+        onError={handleMapsProviderError}
       >
         {appContent}
       </APIProvider>
